@@ -1,0 +1,9 @@
+{
+  "install": "npm install --no-audit --no-fund",
+  "terminals": [
+    {
+      "name": "Finance PWA Dev Server",
+      "command": "npm run dev -- --host 0.0.0.0 --port 5173"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "Sổ Tài Chính Cá Nhân",
+  "short_name": "Sổ Tài Chính",
+  "description": "Ứng dụng quản lý dòng tiền, ngân sách, đầu tư và dự án cá nhân bảo mật mã hóa AES-256.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#FAF7F2",
+  "theme_color": "#C84628",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
