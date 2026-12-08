@@ -55,6 +55,7 @@ import {
   saveEncryptedState,
   saveEncryptedSyncConfig,
   saveThemePreference,
+  wipeLocalDeviceVault,
 } from './core/storageAndSync.js';
 
 const VIEW_META = {
@@ -82,6 +83,7 @@ export default function App() {
   const [theme, setTheme] = useState(() => getSavedThemePreference());
 
   const [isUnlocked, setIsUnlocked] = useState(false);
+  const [isEphemeral, setIsEphemeral] = useState(false);
   const [sessionPassphrase, setSessionPassphrase] = useState('');
   const [financeState, setFinanceState] = useState(null);
   const [syncConfig, setSyncConfig] = useState({
@@ -101,12 +103,14 @@ export default function App() {
   // Sync theme to DOM & mobile browser status bar
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    saveThemePreference(theme);
+    if (!isEphemeral) {
+      saveThemePreference(theme);
+    }
     const metaTheme = document.getElementById('meta-theme-color');
     if (metaTheme) {
       metaTheme.setAttribute('content', theme === 'dark' ? '#191412' : '#FAF7F2');
     }
-  }, [theme]);
+  }, [theme, isEphemeral]);
 
   useEffect(() => {
     hasExistingLocalVault().then((exists) => {
@@ -117,11 +121,28 @@ export default function App() {
 
   const handleLockNow = useCallback(() => {
     setIsUnlocked(false);
+    setIsEphemeral(false);
     setSessionPassphrase('');
     setFinanceState(null);
     setShowQuickModal(false);
     setShowSettingsModal(false);
   }, []);
+
+  // In Office PC / Ephemeral mode, automatically hide balances (***) whenever switching away from the browser tab
+  useEffect(() => {
+    if (!isUnlocked || !isEphemeral) return undefined;
+    const onVisibility = () => {
+      if (document.hidden) {
+        setFinanceState((prev) =>
+          prev
+            ? { ...prev, settings: { ...prev.settings, privacyMask: true } }
+            : prev
+        );
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [isUnlocked, isEphemeral]);
 
   // Auto-lock on inactivity
   useEffect(() => {
@@ -156,18 +177,19 @@ export default function App() {
       setFinanceState((prev) => {
         if (!prev) return prev;
         const next = typeof updater === 'function' ? updater(prev) : updater;
-        if (sessionPassphrase) {
+        if (sessionPassphrase && !isEphemeral) {
           saveEncryptedState(next, sessionPassphrase);
         }
         return next;
       });
     },
-    [sessionPassphrase]
+    [sessionPassphrase, isEphemeral]
   );
 
   async function handleUnlock(pass) {
     const loaded = await loadEncryptedState(pass);
     const loadedSync = await loadEncryptedSyncConfig(pass);
+    setIsEphemeral(false);
     setSessionPassphrase(pass);
     setFinanceState(loaded);
     setSyncConfig(loadedSync);
@@ -178,24 +200,30 @@ export default function App() {
     setIsUnlocked(true);
   }
 
-  async function handleCreateNewVault(pass) {
+  async function handleCreateNewVault(pass, ephemeral = false) {
     const initial = createInitialState();
     initial.settings.theme = theme;
-    await saveEncryptedState(initial, pass);
-    setVaultExists(true);
+    setIsEphemeral(Boolean(ephemeral));
+    if (!ephemeral) {
+      await saveEncryptedState(initial, pass);
+      setVaultExists(true);
+    }
     setSessionPassphrase(pass);
     setFinanceState(initial);
     lastActivityRef.current = Date.now();
     setIsUnlocked(true);
   }
 
-  async function handlePairRemoteDevice(tokenStr, pass) {
+  async function handlePairRemoteDevice(tokenStr, pass, ephemeral = false) {
     const cfg = await parsePairingToken(tokenStr, pass);
     const pulled = await pullFromGoogleDriveSync(pass, cfg);
     const nextState = pulled.empty || !pulled.state ? createInitialState() : pulled.state;
-    await saveEncryptedState(nextState, pass);
-    await saveEncryptedSyncConfig(cfg, pass);
-    setVaultExists(true);
+    setIsEphemeral(Boolean(ephemeral));
+    if (!ephemeral) {
+      await saveEncryptedState(nextState, pass);
+      await saveEncryptedSyncConfig(cfg, pass);
+      setVaultExists(true);
+    }
     setSessionPassphrase(pass);
     setSyncConfig(cfg);
     setFinanceState(nextState);
@@ -203,13 +231,16 @@ export default function App() {
     setIsUnlocked(true);
   }
 
-  async function handleRestoreBackupFile(envelope, pass) {
+  async function handleRestoreBackupFile(envelope, pass, ephemeral = false) {
     const restored = await decryptPayload(envelope, pass);
     if (!restored || !Array.isArray(restored.wallets)) {
       throw new Error('INVALID_BACKUP_SCHEMA');
     }
-    await saveEncryptedState(restored, pass);
-    setVaultExists(true);
+    setIsEphemeral(Boolean(ephemeral));
+    if (!ephemeral) {
+      await saveEncryptedState(restored, pass);
+      setVaultExists(true);
+    }
     setSessionPassphrase(pass);
     setFinanceState(restored);
     lastActivityRef.current = Date.now();
@@ -453,8 +484,13 @@ export default function App() {
           </div>
         </header>
 
-        {syncIndicator && (
-          <div style={{ marginBottom: '0.85rem' }}>
+        {(isEphemeral || syncIndicator) && (
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+            {isEphemeral && (
+              <span className="badge badge-terracotta">
+                Chế độ Máy công ty (Chỉ giữ trên RAM • Tự che số khi đổi tab • Đóng tab xóa trắng 100%)
+              </span>
+            )}
             {syncIndicator === 'syncing' && (
               <span className="badge badge-amber">Đang đồng bộ bản mã hóa lên Google Drive...</span>
             )}
@@ -639,6 +675,7 @@ export default function App() {
           state={financeState}
           syncConfig={syncConfig}
           passphrase={sessionPassphrase}
+          isEphemeral={isEphemeral}
           onClose={() => setShowSettingsModal(false)}
           onUpdateSettings={(partial) =>
             commitState((s) => ({
@@ -648,7 +685,9 @@ export default function App() {
           }
           onSaveSyncConfig={async (cfg) => {
             setSyncConfig(cfg);
-            await saveEncryptedSyncConfig(cfg, sessionPassphrase);
+            if (!isEphemeral) {
+              await saveEncryptedSyncConfig(cfg, sessionPassphrase);
+            }
           }}
           onTriggerPush={async (cfg) => {
             await pushToGoogleDriveSync(financeState, sessionPassphrase, cfg);
@@ -657,13 +696,22 @@ export default function App() {
             const pulled = await pullFromGoogleDriveSync(sessionPassphrase, cfg);
             if (!pulled.empty && pulled.state) {
               setFinanceState(pulled.state);
-              await saveEncryptedState(pulled.state, sessionPassphrase);
+              if (!isEphemeral) {
+                await saveEncryptedState(pulled.state, sessionPassphrase);
+              }
             }
           }}
           onChangePassphrase={async (nextPass) => {
-            await saveEncryptedState(financeState, nextPass);
-            await saveEncryptedSyncConfig(syncConfig, nextPass);
+            if (!isEphemeral) {
+              await saveEncryptedState(financeState, nextPass);
+              await saveEncryptedSyncConfig(syncConfig, nextPass);
+            }
             setSessionPassphrase(nextPass);
+          }}
+          onWipeDevice={async () => {
+            await wipeLocalDeviceVault();
+            setVaultExists(false);
+            handleLockNow();
           }}
         />
       )}

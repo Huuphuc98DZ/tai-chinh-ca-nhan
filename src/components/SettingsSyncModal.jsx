@@ -4,18 +4,20 @@ import {
   encryptPayload,
   generateRandomSecret,
 } from '../core/cryptoVault.js';
-import { buildGoogleAppsScriptCode } from '../core/storageAndSync.js';
+import { buildGoogleAppsScriptCode, safeCopyText } from '../core/storageAndSync.js';
 
 export default function SettingsSyncModal({
   state,
   syncConfig,
   passphrase,
+  isEphemeral = false,
   onClose,
   onUpdateSettings,
   onSaveSyncConfig,
   onTriggerPush,
   onTriggerPull,
   onChangePassphrase,
+  onWipeDevice,
 }) {
   const [tab, setTab] = useState('sync'); // 'sync' | 'cycle' | 'security'
 
@@ -30,6 +32,7 @@ export default function SettingsSyncModal({
   const [pairingStr, setPairingStr] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmWipe, setConfirmWipe] = useState(false);
 
   // Cycle & Budget pillar targets
   const [cycleDay, setCycleDay] = useState(String(state.settings?.cycleStartDay || 1));
@@ -44,8 +47,12 @@ export default function SettingsSyncModal({
 
   async function handleCopyAppsScript() {
     const code = buildGoogleAppsScriptCode(syncSecret);
-    await navigator.clipboard.writeText(code);
-    setStatusMsg('Đã sao chép mã Google Apps Script (đã nhúng sẵn khóa bí mật riêng của bạn)!');
+    const copied = await safeCopyText(code);
+    setStatusMsg(
+      copied
+        ? 'Đã sao chép mã Google Apps Script (đã nhúng sẵn khóa bí mật riêng của bạn)!'
+        : 'Trình duyệt chặn chép tự động — hãy mở tệp google-apps-script/Code.gs để sao chép.'
+    );
   }
 
   async function handleSaveSync(e) {
@@ -112,10 +119,12 @@ export default function SettingsSyncModal({
       passphrase
     );
     setPairingStr(token);
-    if (navigator.clipboard) {
-      await navigator.clipboard.writeText(token);
-      setStatusMsg('Đã tạo & sao chép Mã ghép đôi (mã hóa bằng Mật khẩu chủ của bạn)!');
-    }
+    const copied = await safeCopyText(token);
+    setStatusMsg(
+      copied
+        ? 'Đã tạo & sao chép Mã ghép đôi (mã hóa bằng Mật khẩu chủ của bạn)!'
+        : 'Đã tạo Mã ghép đôi bên dưới — hãy bôi đen và sao chép thủ công.'
+    );
   }
 
   async function handleDownloadEncryptedBackup() {
@@ -459,6 +468,52 @@ export default function SettingsSyncModal({
                 </button>
               </div>
             </form>
+
+            <div
+              style={{
+                padding: '0.9rem',
+                borderRadius: '11px',
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-surface)',
+              }}
+            >
+              <strong style={{ fontSize: '0.86rem' }}>
+                Gỡ Sổ &amp; Xóa Sạch Dấu Vết Trên Thiết Bị Này (Máy Công Ty / Đổi Máy)
+              </strong>
+              <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', margin: '0.28rem 0 0.65rem' }}>
+                {isEphemeral
+                  ? 'Bạn đang ở Chế độ Máy công ty (chỉ lưu trên RAM) — bấm Khóa hoặc đóng tab là xóa trắng 100%.'
+                  : 'Xóa toàn bộ kho mã hóa cục bộ khỏi trình duyệt máy tính/điện thoại này (dữ liệu đã đồng bộ trên Google Drive vẫn an toàn).'}
+              </p>
+              {!confirmWipe ? (
+                <button
+                  type="button"
+                  id="wipe-device-init-btn"
+                  className="btn btn-secondary btn-sm text-out"
+                  onClick={() => setConfirmWipe(true)}
+                >
+                  Xóa sạch dữ liệu lưu trên máy này
+                </button>
+              ) : (
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    id="wipe-device-confirm-btn"
+                    className="btn btn-primary btn-sm"
+                    onClick={onWipeDevice}
+                  >
+                    Xác nhận xóa khỏi máy này &amp; Đăng xuất
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setConfirmWipe(false)}
+                  >
+                    Hủy
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

@@ -14,6 +14,7 @@ export default function LockGate({
   const [passphrase, setPassphrase] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [pairingToken, setPairingToken] = useState('');
+  const [ephemeralMode, setEphemeralMode] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -49,7 +50,7 @@ export default function LockGate({
       }
       setBusy(true);
       try {
-        await onCreateNewVault(passphrase);
+        await onCreateNewVault(passphrase, ephemeralMode);
       } catch (err) {
         setErrorMsg(err?.message || 'Không thể khởi tạo kho mã hóa.');
       } finally {
@@ -65,7 +66,7 @@ export default function LockGate({
       }
       setBusy(true);
       try {
-        await onPairRemoteDevice(pairingToken.trim(), passphrase);
+        await onPairRemoteDevice(pairingToken.trim(), passphrase, ephemeralMode);
       } catch (err) {
         setErrorMsg(
           err?.message === 'INVALID_PASSPHRASE'
@@ -91,7 +92,7 @@ export default function LockGate({
     try {
       const content = await file.text();
       const envelope = JSON.parse(content);
-      await onRestoreBackupFile(envelope, passphrase);
+      await onRestoreBackupFile(envelope, passphrase, ephemeralMode);
     } catch {
       setErrorMsg('Không thể giải mã tệp sao lưu. Kiểm tra lại Mật khẩu chủ hoặc định dạng tệp.');
     } finally {
@@ -197,6 +198,30 @@ export default function LockGate({
             </div>
 
             <form onSubmit={handleSetupSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '0.55rem',
+                  padding: '0.62rem 0.75rem',
+                  borderRadius: '10px',
+                  background: 'var(--bg-muted)',
+                  fontSize: '0.78rem',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  id="ephemeral-office-mode-toggle"
+                  type="checkbox"
+                  checked={ephemeralMode}
+                  onChange={(e) => setEphemeralMode(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span>
+                  <strong>Chế độ Máy công ty / Dùng tạm thời:</strong> Chỉ giữ dữ liệu trên RAM và tự động che số dư khi chuyển cửa sổ; đóng tab hoặc bấm Khóa sẽ xóa trắng 100% khỏi máy này.
+                </span>
+              </label>
               {setupTab === 'new' && (
                 <>
                   <p style={{ fontSize: '0.83rem', color: 'var(--text-secondary)' }}>
