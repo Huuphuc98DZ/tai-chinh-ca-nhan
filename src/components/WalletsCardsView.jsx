@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { getTodayISO } from '../core/financeEngine.js';
 import { formatVND, parseShorthandAmount } from '../core/quickParser.js';
-import { IconTrash } from './Icons.jsx';
+import { IconChart, IconTrash } from './Icons.jsx';
 
 const WALLET_TYPE_LABELS = {
   bank: 'Ngân hàng',
@@ -19,6 +19,8 @@ export default function WalletsCardsView({
   onAddInstallment,
   onPayInstallment,
   onDeleteInstallment,
+  onInspectChart,
+  onOpenOpeningModal,
 }) {
   const liquidWallets = (state.wallets || []).filter((w) => w.type !== 'credit');
   const creditCards = (state.wallets || []).filter((w) => w.type === 'credit');
@@ -34,6 +36,7 @@ export default function WalletsCardsView({
   const [wDebt, setWDebt] = useState('0');
   const [wStatementDay, setWStatementDay] = useState('20');
   const [wDueDay, setWDueDay] = useState('5');
+  const [wIsOpening, setWIsOpening] = useState(true);
 
   // Internal transfer / Credit card statement payment
   const [transferMode, setTransferMode] = useState('transfer'); // 'transfer' | 'card_payment'
@@ -59,6 +62,8 @@ export default function WalletsCardsView({
     setWDebt(String(w.currentDebt || 0));
     setWStatementDay(String(w.statementDay || 20));
     setWDueDay(String(w.dueDay || 5));
+    const currentMetric = w.type === 'credit' ? Number(w.currentDebt) || 0 : Number(w.balance) || 0;
+    setWIsOpening(currentMetric === 0 && (w.history || []).length === 0);
     setShowWalletForm(true);
   }
 
@@ -72,6 +77,7 @@ export default function WalletsCardsView({
     setWDebt('0');
     setWStatementDay('20');
     setWDueDay('5');
+    setWIsOpening(true);
     setShowWalletForm(true);
   }
 
@@ -88,6 +94,7 @@ export default function WalletsCardsView({
       currentDebt: parseShorthandAmount(wDebt) ?? 0,
       statementDay: Number(wStatementDay) || 20,
       dueDay: Number(wDueDay) || 5,
+      isOpening: wIsOpening,
     });
     setShowWalletForm(false);
   }
@@ -143,14 +150,23 @@ export default function WalletsCardsView({
                 </strong>
               </p>
             </div>
-            <button
-              type="button"
-              id="add-wallet-btn"
-              className="btn btn-secondary btn-sm"
-              onClick={() => openNewWallet('bank')}
-            >
-              + Thêm ví / TK
-            </button>
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={onOpenOpeningModal}
+              >
+                Số dư đầu kỳ
+              </button>
+              <button
+                type="button"
+                id="add-wallet-btn"
+                className="btn btn-secondary btn-sm"
+                onClick={() => openNewWallet('bank')}
+              >
+                + Thêm ví / TK
+              </button>
+            </div>
           </div>
 
           <div className="divide-list">
@@ -165,8 +181,17 @@ export default function WalletsCardsView({
                     )}
                   </div>
                 </div>
-                <div className="row-right">
+                <div className="row-right" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                   <strong className="money-num">{formatVND(w.balance, { masked })}</strong>
+                  <button
+                    type="button"
+                    id={`chart-wallet-${w.id}`}
+                    className="btn btn-secondary btn-sm"
+                    title={`Xem biểu đồ biến động riêng của ${w.name}`}
+                    onClick={() => onInspectChart?.(`wallet:${w.id}`)}
+                  >
+                    <IconChart size={14} /> Biểu đồ
+                  </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -348,7 +373,15 @@ export default function WalletsCardsView({
                       />
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.45rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.45rem', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        id={`chart-wallet-${card.id}`}
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => onInspectChart?.(`wallet:${card.id}`)}
+                      >
+                        <IconChart size={14} /> Biểu đồ dư nợ
+                      </button>
                       {debt > 0 && (
                         <button
                           type="button"
@@ -617,6 +650,33 @@ export default function WalletsCardsView({
                   </div>
                 </>
               )}
+
+              <div className="form-field full">
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.5rem',
+                    padding: '0.55rem 0.65rem',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-muted)',
+                    fontWeight: 500,
+                    fontSize: '0.78rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    id="wallet-opening-checkbox"
+                    type="checkbox"
+                    checked={wIsOpening}
+                    onChange={(e) => setWIsOpening(e.target.checked)}
+                    style={{ marginTop: 2 }}
+                  />
+                  <span>
+                    <strong>Số dư có sẵn đầu kỳ:</strong> Ghi nhận làm mốc nền tài sản sẵn có (KHÔNG tính vào dòng tiền thu/chi tháng này và không tạo bước nhảy giả trên biểu đồ).
+                  </span>
+                </label>
+              </div>
 
               <div className="form-field full">
                 <button id="wallet-save-btn" type="submit" className="btn btn-primary" style={{ width: '100%' }}>

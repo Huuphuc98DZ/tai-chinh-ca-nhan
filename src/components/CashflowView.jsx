@@ -249,7 +249,7 @@ export default function CashflowView({
               gap: '0.6rem',
               padding: '0.6rem 0.8rem',
               background: 'var(--bg-muted)',
-              borderRadius: '10px',
+              border: '1px solid var(--border-subtle)',
               marginBottom: '0.75rem',
               fontSize: '0.82rem',
             }}

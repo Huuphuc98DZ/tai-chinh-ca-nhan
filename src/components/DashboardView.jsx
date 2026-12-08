@@ -1,4 +1,6 @@
 import { formatVND } from '../core/quickParser.js';
+import { IconChart } from './Icons.jsx';
+import TradingChart from './TradingChart.jsx';
 
 const KIND_BADGE = {
   income: { label: 'Thu', cls: 'badge-in', sign: '+' },
@@ -15,6 +17,10 @@ export default function DashboardView({
   state,
   overview,
   masked,
+  chartScope,
+  onChartScopeChange,
+  onOpenOpeningModal,
+  onDismissOpeningBanner,
   onPayBill,
   onPayInstallment,
   onNavigate,
@@ -27,9 +33,45 @@ export default function DashboardView({
   const activeCardsWithDebt = (state.wallets || []).filter(
     (w) => w.type === 'credit' && (Number(w.currentDebt) || 0) > 0
   );
+  const showOpeningBanner =
+    !state.settings?.openingSetupDismissed &&
+    overview.netWorth === 0 &&
+    (state.transactions || []).length === 0;
 
   return (
     <div>
+      {/* First-run Opening Balances Banner (Pre-existing savings != current month inflow) */}
+      {showOpeningBanner && (
+        <section className="opening-banner" aria-label="Khai báo số dư có sẵn ban đầu">
+          <div>
+            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
+              Bước đầu: Khai báo khoản Tiết kiệm &amp; Số dư Ngân hàng có sẵn từ trước
+            </div>
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+              Tiền đã tích lũy trước đó (Ví linh hoạt MoMo, Crypto, số dư ngân hàng...) nên khai báo là{' '}
+              <strong>Số dư đầu kỳ</strong> để cộng vào Tài sản ròng mà <strong>KHÔNG</strong> bị tính là dòng tiền thu nhập tháng này.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: '0.45rem', flexShrink: 0, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              id="open-opening-setup-btn"
+              className="btn btn-primary btn-sm"
+              onClick={onOpenOpeningModal}
+            >
+              Khai báo Số dư Có Sẵn
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onDismissOpeningBanner}
+            >
+              Ẩn nhắc
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Hero Net Worth Architectural Panel */}
       <section className="hero-panel" aria-label="Tổng tài sản ròng">
         <div>
@@ -37,9 +79,26 @@ export default function DashboardView({
           <div className="hero-networth money-num" id="hero-net-worth-value">
             {formatVND(overview.netWorth, { masked })}
           </div>
-          <p style={{ fontSize: '0.81rem', color: 'var(--text-hero-muted)', marginTop: '0.45rem' }}>
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-hero-muted)', marginTop: '0.42rem' }}>
             Bằng tổng Thanh khoản + Đầu tư/Tiết kiệm + Phải thu trừ toàn bộ Dư nợ thẻ &amp; Khoản vay
           </p>
+          <div style={{ display: 'flex', gap: '0.45rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              id="hero-opening-balance-btn"
+              className="btn btn-sm hero-action-btn"
+              onClick={onOpenOpeningModal}
+            >
+              + Khai báo số dư có sẵn (Đầu kỳ)
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm hero-action-btn"
+              onClick={() => onChartScopeChange?.('all_networth')}
+            >
+              <IconChart size={14} /> Biểu đồ Tổng thể
+            </button>
+          </div>
         </div>
 
         <div className="hero-breakdown">
@@ -112,6 +171,16 @@ export default function DashboardView({
           </div>
         </article>
       </section>
+
+      {/* TradingView-style Candlestick & Line Chart (Overall + Per-Account Tracking) */}
+      <div style={{ marginBottom: '1.25rem' }}>
+        <TradingChart
+          state={state}
+          masked={masked}
+          scopeId={chartScope}
+          onScopeChange={onChartScopeChange}
+        />
+      </div>
 
       {/* 3 Pillars Hybrid Budget & Actionable Upcoming Reminders */}
       <div className="grid-2">

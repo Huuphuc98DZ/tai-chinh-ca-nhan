@@ -4,6 +4,8 @@ import { computeFinancialOverview, computeSideProjectMetrics } from './financeEn
 const VAULT_STORAGE_KEY = 'tdt_finance_encrypted_vault_v1';
 const SYNC_META_STORAGE_KEY = 'tdt_finance_encrypted_sync_cfg_v1';
 const THEME_PREF_KEY = 'tdt_finance_ui_theme';
+const CUSTOM_THEME_PREF_KEY = 'tdt_finance_custom_theme_v3';
+const VAULT_META_HINT_KEY = 'tdt_finance_vault_meta_v3';
 
 const IDB_NAME = 'tdt_personal_finance_db';
 const IDB_STORE = 'kv_vault';
@@ -152,6 +154,7 @@ export async function wipeLocalDeviceVault() {
   if (typeof localStorage !== 'undefined') {
     localStorage.removeItem(VAULT_STORAGE_KEY);
     localStorage.removeItem(SYNC_META_STORAGE_KEY);
+    localStorage.removeItem(VAULT_META_HINT_KEY);
   }
 }
 
@@ -163,6 +166,62 @@ export function getSavedThemePreference() {
 export function saveThemePreference(theme) {
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem(THEME_PREF_KEY, theme);
+  }
+}
+
+export function getSavedCustomTheme() {
+  const fallbackMode = getSavedThemePreference();
+  const fallback = {
+    presetId: 'terracotta',
+    surfaceMode: ['light', 'dark', 'oled'].includes(fallbackMode) ? fallbackMode : 'light',
+    accentRgb: [200, 70, 40],
+    bullRgb: [38, 142, 108],
+    bearRgb: [204, 52, 62],
+  };
+  if (typeof localStorage === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(CUSTOM_THEME_PREF_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return { ...fallback, ...parsed };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveCustomTheme(customTheme) {
+  if (typeof localStorage === 'undefined' || !customTheme) return;
+  try {
+    localStorage.setItem(CUSTOM_THEME_PREF_KEY, JSON.stringify(customTheme));
+    if (customTheme.surfaceMode) {
+      localStorage.setItem(THEME_PREF_KEY, customTheme.surfaceMode);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getSavedVaultMeta() {
+  if (typeof localStorage === 'undefined') return { cloudVaultId: '' };
+  try {
+    const raw = localStorage.getItem(VAULT_META_HINT_KEY);
+    if (!raw) return { cloudVaultId: '' };
+    const parsed = JSON.parse(raw);
+    return { cloudVaultId: String(parsed?.cloudVaultId || '') };
+  } catch {
+    return { cloudVaultId: '' };
+  }
+}
+
+export function saveVaultMeta(meta) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(
+      VAULT_META_HINT_KEY,
+      JSON.stringify({ cloudVaultId: String(meta?.cloudVaultId || '') })
+    );
+  } catch {
+    // ignore
   }
 }
 

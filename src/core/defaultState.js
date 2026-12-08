@@ -9,6 +9,16 @@ export function createInitialState() {
       theme: 'light',
       autoLockMinutes: 5,
       privacyMask: false,
+      cloudVaultId: '',
+      cloudAnchorId: '',
+      openingSetupDismissed: false,
+      customTheme: {
+        presetId: 'terracotta',
+        surfaceMode: 'light',
+        accentRgb: [200, 70, 40],
+        bullRgb: [38, 142, 108],
+        bearRgb: [204, 52, 62],
+      },
       pillarTargets: {
         essential: 50,
         flexible: 30,

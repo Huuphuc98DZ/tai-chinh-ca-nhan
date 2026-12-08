@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { getTodayISO } from '../core/financeEngine.js';
 import { formatVND, parseShorthandAmount } from '../core/quickParser.js';
-import { IconTrash } from './Icons.jsx';
+import { IconChart, IconTrash } from './Icons.jsx';
 
 function Sparkline({ history }) {
   const points = [...(history || [])]
@@ -27,8 +27,8 @@ function Sparkline({ history }) {
         fill="none"
         stroke="var(--accent-primary)"
         strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        strokeLinecap="square"
+        strokeLinejoin="miter"
         points={coords}
       />
     </svg>
@@ -41,18 +41,20 @@ export default function WealthProjectsView({
   masked,
   onAddTransaction,
   onUpsertInvestment,
+  onSetInvestmentOpening,
   onUpdateValuation,
   onUpsertProject,
   onDeleteProject,
   onRecordProjectPayment,
   onCreateDebt,
   onSettleDebt,
+  onInspectChart,
 }) {
   const [tab, setTab] = useState('investments'); // 'investments' | 'projects' | 'debts'
   const liquidWallets = (state.wallets || []).filter((w) => w.type !== 'credit');
 
   // Investment modal state
-  const [invModal, setInvModal] = useState(null); // { mode: 'in' | 'out' | 'val' | 'new', item }
+  const [invModal, setInvModal] = useState(null); // { mode: 'in' | 'out' | 'val' | 'opening' | 'new', item }
   const [invAmt, setInvAmt] = useState('');
   const [invPrincipalOverride, setInvPrincipalOverride] = useState('');
   const [invWalletId, setInvWalletId] = useState(liquidWallets[0]?.id || '');
@@ -98,6 +100,9 @@ export default function WealthProjectsView({
     if (mode === 'val' && item) {
       setInvAmt(String(item.currentValue || 0));
       setInvPrincipalOverride(String(item.netPrincipal || 0));
+    } else if (mode === 'opening' && item) {
+      setInvPrincipalOverride(item.netPrincipal ? String(item.netPrincipal) : '');
+      setInvAmt(item.currentValue ? String(item.currentValue) : '');
     } else {
       setInvAmt('');
       setInvPrincipalOverride('');
@@ -117,6 +122,21 @@ export default function WealthProjectsView({
         note: invNote,
         netPrincipal: initAmt,
         currentValue: initAmt,
+      });
+      setInvModal(null);
+      return;
+    }
+
+    if (invModal.mode === 'opening') {
+      const cleanPrincipal = parseShorthandAmount(invPrincipalOverride) ?? 0;
+      const cleanVal =
+        invAmt.trim() !== '' ? parseShorthandAmount(invAmt) ?? cleanPrincipal : cleanPrincipal;
+      onSetInvestmentOpening?.({
+        investmentId: invModal.item.id,
+        principal: cleanPrincipal,
+        currentValue: cleanVal,
+        date: invDate,
+        note: invNote,
       });
       setInvModal(null);
       return;
@@ -347,9 +367,9 @@ export default function WealthProjectsView({
                     display: 'grid',
                     gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
                     gap: '0.75rem',
-                    padding: '0.85rem',
+                    padding: '0.8rem',
                     background: 'var(--bg-muted)',
-                    borderRadius: '11px',
+                    border: '1px solid var(--border-subtle)',
                     marginBottom: '0.95rem',
                   }}
                 >
@@ -376,14 +396,22 @@ export default function WealthProjectsView({
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    id={`inv-opening-${inv.id}`}
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openInvAction('opening', inv)}
+                  >
+                    Số dư có sẵn (Đầu kỳ)
+                  </button>
                   <button
                     type="button"
                     id={`inv-deposit-${inv.id}`}
                     className="btn btn-primary btn-sm"
                     onClick={() => openInvAction('in', inv)}
                   >
-                    + Nạp tiền từ Ví
+                    + Nạp từ Ví
                   </button>
                   <button
                     type="button"
@@ -399,7 +427,16 @@ export default function WealthProjectsView({
                     className="btn btn-secondary btn-sm"
                     onClick={() => openInvAction('val', inv)}
                   >
-                    Cập nhật giá trị hiện tại
+                    Cập nhật giá trị
+                  </button>
+                  <button
+                    type="button"
+                    id={`chart-inv-${inv.id}`}
+                    className="btn btn-secondary btn-sm"
+                    title={`Xem biểu đồ nến & đường riêng của ${inv.name}`}
+                    onClick={() => onInspectChart?.(`inv:${inv.id}`)}
+                  >
+                    <IconChart size={14} /> Biểu đồ
                   </button>
                 </div>
 
@@ -493,7 +530,7 @@ export default function WealthProjectsView({
                         gap: '0.65rem',
                         padding: '0.8rem',
                         background: 'var(--bg-muted)',
-                        borderRadius: '10px',
+                        border: '1px solid var(--border-subtle)',
                         marginBottom: '0.75rem',
                       }}
                     >
@@ -758,6 +795,8 @@ export default function WealthProjectsView({
               <h2 className="panel-title">
                 {invModal.mode === 'new'
                   ? 'Thêm Quỹ Tiết Kiệm / Kênh Đầu Tư Mới'
+                  : invModal.mode === 'opening'
+                  ? `Khai Báo Số Dư Có Sẵn — ${invModal.item.name}`
                   : invModal.mode === 'val'
                   ? `Cập Nhật Giá Trị — ${invModal.item.name}`
                   : invModal.mode === 'in'
@@ -768,6 +807,13 @@ export default function WealthProjectsView({
                 Đóng
               </button>
             </div>
+
+            {invModal.mode === 'opening' && (
+              <div className="notice-box" style={{ marginBottom: '0.85rem' }}>
+                <strong>Khoản tiết kiệm / đầu tư có sẵn từ trước:</strong> Ghi nhận thẳng vào tài sản sẵn có (đầu kỳ) —{' '}
+                <strong>KHÔNG</strong> trừ tiền từ ví ngân hàng và <strong>KHÔNG</strong> tính là dòng tiền thu nhập tháng này.
+              </div>
+            )}
 
             <form onSubmit={handleInvSubmit} className="form-grid">
               {invModal.mode === 'new' && (
@@ -784,38 +830,72 @@ export default function WealthProjectsView({
                 </div>
               )}
 
-              <div className="form-field full">
-                <label htmlFor="inv-amount-input">
-                  {invModal.mode === 'val'
-                    ? 'Tổng giá trị thực tế hiện tại đang có (VND)'
-                    : invModal.mode === 'new'
-                    ? 'Số vốn ban đầu đang có sẵn (VND - nhập 0 nếu sẽ trích từ ví)'
-                    : 'Số tiền VND'}
-                </label>
-                <input
-                  id="inv-amount-input"
-                  type="text"
-                  className="input"
-                  autoFocus
-                  placeholder="Ví dụ: 35tr hoặc 35.400.000"
-                  value={invAmt}
-                  onChange={(e) => setInvAmt(e.target.value)}
-                />
-              </div>
+              {invModal.mode === 'opening' ? (
+                <>
+                  <div className="form-field full">
+                    <label htmlFor="inv-principal-input">
+                      Số vốn gốc tiết kiệm / đầu tư đã có sẵn từ trước (VND)
+                    </label>
+                    <input
+                      id="inv-principal-input"
+                      type="text"
+                      className="input money-num"
+                      autoFocus
+                      placeholder="Ví dụ: 35tr hoặc 40.000.000"
+                      value={invPrincipalOverride}
+                      onChange={(e) => setInvPrincipalOverride(e.target.value)}
+                    />
+                  </div>
+                  <div className="form-field full">
+                    <label htmlFor="inv-amount-input">
+                      Giá trị hiện tại đang có (để trống nếu bằng vốn gốc)
+                    </label>
+                    <input
+                      id="inv-amount-input"
+                      type="text"
+                      className="input money-num"
+                      placeholder="Ví dụ: 36tr5 (nếu đã có sẵn lãi từ trước)"
+                      value={invAmt}
+                      onChange={(e) => setInvAmt(e.target.value)}
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="form-field full">
+                    <label htmlFor="inv-amount-input">
+                      {invModal.mode === 'val'
+                        ? 'Tổng giá trị thực tế hiện tại đang có (VND)'
+                        : invModal.mode === 'new'
+                        ? 'Số vốn có sẵn từ trước (VND - đầu kỳ, không tính thu nhập tháng này)'
+                        : 'Số tiền VND'}
+                    </label>
+                    <input
+                      id="inv-amount-input"
+                      type="text"
+                      className="input money-num"
+                      autoFocus
+                      placeholder="Ví dụ: 35tr hoặc 35.400.000"
+                      value={invAmt}
+                      onChange={(e) => setInvAmt(e.target.value)}
+                    />
+                  </div>
 
-              {invModal.mode === 'val' && (
-                <div className="form-field full">
-                  <label htmlFor="inv-principal-input">
-                    Tổng vốn gốc ròng đã bỏ vào (chỉ sửa nếu bạn nhập số dư có sẵn lần đầu)
-                  </label>
-                  <input
-                    id="inv-principal-input"
-                    type="text"
-                    className="input"
-                    value={invPrincipalOverride}
-                    onChange={(e) => setInvPrincipalOverride(e.target.value)}
-                  />
-                </div>
+                  {invModal.mode === 'val' && (
+                    <div className="form-field full">
+                      <label htmlFor="inv-principal-input">
+                        Tổng vốn gốc ròng đã bỏ vào (giữ nguyên trừ khi cần hiệu chỉnh)
+                      </label>
+                      <input
+                        id="inv-principal-input"
+                        type="text"
+                        className="input money-num"
+                        value={invPrincipalOverride}
+                        onChange={(e) => setInvPrincipalOverride(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </>
               )}
 
               {(invModal.mode === 'in' || invModal.mode === 'out') && (
@@ -857,7 +937,11 @@ export default function WealthProjectsView({
                   id="inv-note-input"
                   type="text"
                   className="input"
-                  placeholder="Ghi chú ngắn..."
+                  placeholder={
+                    invModal.mode === 'opening'
+                      ? 'Ví dụ: Tiền tiết kiệm tích lũy trước tháng này'
+                      : 'Ghi chú ngắn...'
+                  }
                   value={invNote}
                   onChange={(e) => setInvNote(e.target.value)}
                 />
@@ -865,7 +949,7 @@ export default function WealthProjectsView({
 
               <div className="form-field full">
                 <button id="inv-modal-submit" type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-                  Lưu cập nhật
+                  {invModal.mode === 'opening' ? 'Lưu Số Dư Có Sẵn (Đầu Kỳ)' : 'Lưu cập nhật'}
                 </button>
               </div>
             </form>

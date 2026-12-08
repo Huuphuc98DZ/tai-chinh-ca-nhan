@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CashflowView from './components/CashflowView.jsx';
 import DashboardView from './components/DashboardView.jsx';
 import {
+  IconChart,
   IconChevronLeft,
   IconChevronRight,
   IconEye,
   IconLedger,
   IconLock,
   IconOverview,
+  IconPalette,
   IconPlus,
   IconSettings,
   IconSync,
@@ -16,11 +18,19 @@ import {
   IconWealth,
 } from './components/Icons.jsx';
 import LockGate from './components/LockGate.jsx';
+import OpeningBalanceModal from './components/OpeningBalanceModal.jsx';
 import QuickBar from './components/QuickBar.jsx';
 import QuickEntryModal from './components/QuickEntryModal.jsx';
 import SettingsSyncModal from './components/SettingsSyncModal.jsx';
+import TradingChart from './components/TradingChart.jsx';
 import WalletsCardsView from './components/WalletsCardsView.jsx';
 import WealthProjectsView from './components/WealthProjectsView.jsx';
+import {
+  autoPullCloudVault,
+  autoPushCloudVault,
+  getOrCreateDeviceId,
+  subscribeLiveCloudSync,
+} from './core/autoCloudSync.js';
 import { decryptPayload, parsePairingToken } from './core/cryptoVault.js';
 import { createInitialState } from './core/defaultState.js';
 import {
@@ -37,6 +47,8 @@ import {
   payRecurringBill,
   recordInstallmentMonth,
   recordSideProjectPayment,
+  setInvestmentOpeningBalance,
+  setOpeningBalances,
   settleDebtRecord,
   shiftCycleDate,
   updateCategoryCap,
@@ -46,22 +58,31 @@ import {
   upsertWallet,
 } from './core/financeEngine.js';
 import {
-  getSavedThemePreference,
+  getSavedCustomTheme,
+  getSavedVaultMeta,
   hasExistingLocalVault,
   loadEncryptedState,
   loadEncryptedSyncConfig,
   pullFromGoogleDriveSync,
   pushToGoogleDriveSync,
+  saveCustomTheme,
   saveEncryptedState,
   saveEncryptedSyncConfig,
-  saveThemePreference,
+  saveVaultMeta,
   wipeLocalDeviceVault,
 } from './core/storageAndSync.js';
+import { applyCustomThemeToDOM } from './core/themeEngine.js';
+
+const APP_VERSION = '3.0.0';
 
 const VIEW_META = {
   dashboard: {
-    title: 'Tổng Quan Tài Chính & Tài Sản Ròng',
-    subtitle: 'Kiểm soát toàn diện dòng tiền vào - ra, ngân sách 3 trụ cột và tổng tài sản thực',
+    title: 'Tổng Quan Tài Chính & Biểu Đồ Tài Sản',
+    subtitle: 'Kiểm soát dòng tiền vào - ra, biểu đồ TradingView tổng thể và cấu trúc tài sản thực',
+  },
+  charts: {
+    title: 'Trung Tâm Biểu Đồ TradingView',
+    subtitle: 'Theo dõi biến động dạng Nến (OHLC) & Đường cho tổng tài sản hoặc riêng từng ví, ngân hàng, Crypto',
   },
   cashflow: {
     title: 'Sổ Thu Chi, Ngân Sách & Hóa Đơn Định Kỳ',
@@ -69,18 +90,24 @@ const VIEW_META = {
   },
   wallets: {
     title: 'Ngân Hàng, Ví Điện Tử & Thẻ Tín Dụng',
-    subtitle: 'Quản lý số dư thanh khoản, chuyển tiền nội bộ, sao kê thẻ và trả góp hàng tháng',
+    subtitle: 'Quản lý số dư thanh khoản, biểu đồ từng tài khoản, chuyển tiền nội bộ và sao kê thẻ',
   },
   wealth: {
     title: 'Đầu Tư / Tiết Kiệm, Dự Án Ngoài & Công Nợ',
-    subtitle: 'Ví linh hoạt MoMo, danh mục Crypto, tiến độ dự án làm thêm và sổ công nợ',
+    subtitle: 'Ví linh hoạt MoMo, Crypto, khai báo số dư có sẵn, tiến độ dự án ngoài và công nợ',
   },
 };
+
+function formatClockNow() {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
 
 export default function App() {
   const [checkingVault, setCheckingVault] = useState(true);
   const [vaultExists, setVaultExists] = useState(false);
-  const [theme, setTheme] = useState(() => getSavedThemePreference());
+  const [savedVaultId, setSavedVaultId] = useState(() => getSavedVaultMeta().cloudVaultId);
+  const [customTheme, setCustomTheme] = useState(() => getSavedCustomTheme());
 
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [isEphemeral, setIsEphemeral] = useState(false);
@@ -92,25 +119,40 @@ export default function App() {
     exportReadableSheets: false,
   });
   const [syncIndicator, setSyncIndicator] = useState(''); // '' | 'syncing' | 'ok' | 'err'
+  const [syncStatusText, setSyncStatusText] = useState('');
+  const [pwaUpdateReady, setPwaUpdateReady] = useState(false);
 
   const [activeView, setActiveView] = useState('dashboard');
   const [cycleRefDate, setCycleRefDate] = useState(() => getTodayISO());
+  const [chartScope, setChartScope] = useState('all_networth');
+  const [inspectChartScope, setInspectChartScope] = useState(null);
   const [showQuickModal, setShowQuickModal] = useState(false);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showOpeningModal, setShowOpeningModal] = useState(false);
+  const [settingsModalTab, setSettingsModalTab] = useState(null); // null | 'sync' | 'theme' | 'cycle' | 'security'
 
   const lastActivityRef = useRef(0);
+  const financeStateRef = useRef(null);
+  const lastCloudRevRef = useRef(0);
+  const deviceIdRef = useRef('');
 
-  // Sync theme to DOM & mobile browser status bar
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    financeStateRef.current = financeState;
+  }, [financeState]);
+
+  // Listen for Service Worker update ready event
+  useEffect(() => {
+    const onSwUpdate = () => setPwaUpdateReady(true);
+    window.addEventListener('tdt:sw-update-available', onSwUpdate);
+    return () => window.removeEventListener('tdt:sw-update-available', onSwUpdate);
+  }, []);
+
+  // Apply custom RGB theme + surface mode to DOM & cache locally
+  useEffect(() => {
+    applyCustomThemeToDOM(customTheme);
     if (!isEphemeral) {
-      saveThemePreference(theme);
+      saveCustomTheme(customTheme);
     }
-    const metaTheme = document.getElementById('meta-theme-color');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#191412' : '#FAF7F2');
-    }
-  }, [theme, isEphemeral]);
+  }, [customTheme, isEphemeral]);
 
   useEffect(() => {
     hasExistingLocalVault().then((exists) => {
@@ -125,18 +167,20 @@ export default function App() {
     setSessionPassphrase('');
     setFinanceState(null);
     setShowQuickModal(false);
-    setShowSettingsModal(false);
+    setShowOpeningModal(false);
+    setSettingsModalTab(null);
+    setInspectChartScope(null);
+    setSyncIndicator('');
+    lastCloudRevRef.current = 0;
   }, []);
 
-  // In Office PC / Ephemeral mode, automatically hide balances (***) whenever switching away from the browser tab
+  // In Office PC / Ephemeral mode, auto-hide balances when leaving browser tab
   useEffect(() => {
     if (!isUnlocked || !isEphemeral) return undefined;
     const onVisibility = () => {
       if (document.hidden) {
         setFinanceState((prev) =>
-          prev
-            ? { ...prev, settings: { ...prev.settings, privacyMask: true } }
-            : prev
+          prev ? { ...prev, settings: { ...prev.settings, privacyMask: true } } : prev
         );
       }
     };
@@ -186,26 +230,205 @@ export default function App() {
     [sessionPassphrase, isEphemeral]
   );
 
+  const applyRemoteState = useCallback(
+    (remoteState, anchorId = '') => {
+      if (!remoteState || !Array.isArray(remoteState.wallets)) return;
+      const current = financeStateRef.current;
+      const currentRev = Number(current?.revision) || 0;
+      const incomingRev = Number(remoteState.revision) || 1;
+      if (incomingRev <= currentRev) return;
+
+      const merged =
+        anchorId && remoteState.settings?.cloudAnchorId !== anchorId
+          ? {
+              ...remoteState,
+              settings: { ...remoteState.settings, cloudAnchorId: anchorId },
+            }
+          : remoteState;
+
+      lastCloudRevRef.current = incomingRev;
+      setFinanceState(merged);
+      if (merged.settings?.customTheme) {
+        setCustomTheme(merged.settings.customTheme);
+      }
+      if (sessionPassphrase && !isEphemeral) {
+        saveEncryptedState(merged, sessionPassphrase);
+      }
+      setSyncIndicator('ok');
+      setSyncStatusText(`Đã nhận bản mới #${incomingRev} lúc ${formatClockNow()}`);
+    },
+    [sessionPassphrase, isEphemeral]
+  );
+
+  // Automatic debounced cloud push whenever local revision advances
+  const activeCloudVaultId = financeState?.settings?.cloudVaultId || '';
+  const activeRevision = financeState?.revision || 0;
+
+  useEffect(() => {
+    if (!isUnlocked || !financeState || !sessionPassphrase || !activeCloudVaultId) {
+      return undefined;
+    }
+    if (activeRevision <= lastCloudRevRef.current) {
+      return undefined;
+    }
+
+    const timer = setTimeout(async () => {
+      const latest = financeStateRef.current;
+      if (!latest || (latest.revision || 0) <= lastCloudRevRef.current) return;
+      if (!deviceIdRef.current) {
+        deviceIdRef.current = getOrCreateDeviceId(isEphemeral);
+      }
+      setSyncIndicator('syncing');
+      try {
+        const res = await autoPushCloudVault(
+          latest,
+          activeCloudVaultId,
+          sessionPassphrase,
+          deviceIdRef.current
+        );
+        if (res.ok) {
+          lastCloudRevRef.current = latest.revision || 1;
+          if (res.anchorId && latest.settings?.cloudAnchorId !== res.anchorId) {
+            const patched = {
+              ...latest,
+              settings: { ...latest.settings, cloudAnchorId: res.anchorId },
+            };
+            setFinanceState(patched);
+            if (!isEphemeral) {
+              saveEncryptedState(patched, sessionPassphrase);
+            }
+          }
+          setSyncIndicator('ok');
+          setSyncStatusText(`Đã tự động đồng bộ #${latest.revision} lúc ${formatClockNow()}`);
+        } else {
+          setSyncIndicator('err');
+          setSyncStatusText('Chưa thể đẩy lên Cloud (đã lưu an toàn trên máy)');
+        }
+      } catch {
+        setSyncIndicator('err');
+        setSyncStatusText('Lỗi mạng khi đẩy đồng bộ tự động');
+      }
+    }, 1250);
+
+    return () => clearTimeout(timer);
+  }, [isUnlocked, financeState, sessionPassphrase, activeCloudVaultId, activeRevision, isEphemeral]);
+
+  // Live SSE real-time subscription + pull on unlock / focus / interval
+  useEffect(() => {
+    if (!isUnlocked || !sessionPassphrase || !activeCloudVaultId) {
+      return undefined;
+    }
+    if (!deviceIdRef.current) {
+      deviceIdRef.current = getOrCreateDeviceId(isEphemeral);
+    }
+    const devId = deviceIdRef.current;
+
+    let cancelled = false;
+    const syncCheck = async (pushIfAhead = false) => {
+      const local = financeStateRef.current;
+      if (!local || cancelled) return;
+      try {
+        const pulled = await autoPullCloudVault(activeCloudVaultId, sessionPassphrase, {
+          knownAnchorId: local.settings?.cloudAnchorId || '',
+        });
+        if (cancelled) return;
+        const localRev = Number(local.revision) || 1;
+        if (pulled.found && pulled.state && pulled.revision > localRev) {
+          applyRemoteState(pulled.state, pulled.anchorId);
+        } else if (pushIfAhead && (!pulled.found || localRev > pulled.revision)) {
+          const pushed = await autoPushCloudVault(local, activeCloudVaultId, sessionPassphrase, devId);
+          if (!cancelled && pushed.ok) {
+            lastCloudRevRef.current = localRev;
+            setSyncIndicator('ok');
+            setSyncStatusText(`Đã tự động đồng bộ #${localRev} lúc ${formatClockNow()}`);
+          }
+        }
+      } catch {
+        // Silent background check retry on next cycle
+      }
+    };
+
+    syncCheck(true);
+
+    const unsubscribe = subscribeLiveCloudSync({
+      vaultId: activeCloudVaultId,
+      passphrase: sessionPassphrase,
+      deviceId: devId,
+      getCurrentState: () => financeStateRef.current,
+      onRemoteState: (remoteState, anchorId) => applyRemoteState(remoteState, anchorId),
+    });
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        syncCheck(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = setInterval(() => syncCheck(false), 45000);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(interval);
+    };
+  }, [isUnlocked, sessionPassphrase, activeCloudVaultId, isEphemeral, applyRemoteState]);
+
   async function handleUnlock(pass) {
     const loaded = await loadEncryptedState(pass);
     const loadedSync = await loadEncryptedSyncConfig(pass);
+    deviceIdRef.current = getOrCreateDeviceId(false);
     setIsEphemeral(false);
     setSessionPassphrase(pass);
+    lastCloudRevRef.current = Number(loaded?.revision) || 1;
     setFinanceState(loaded);
     setSyncConfig(loadedSync);
-    if (loaded?.settings?.theme) {
-      setTheme(loaded.settings.theme);
+    if (loaded?.settings?.customTheme) {
+      setCustomTheme(loaded.settings.customTheme);
+    } else if (loaded?.settings?.theme) {
+      setCustomTheme((prev) => ({ ...prev, surfaceMode: loaded.settings.theme }));
+    }
+    if (loaded?.settings?.cloudVaultId) {
+      setSavedVaultId(loaded.settings.cloudVaultId);
+      saveVaultMeta({ cloudVaultId: loaded.settings.cloudVaultId });
     }
     lastActivityRef.current = Date.now();
     setIsUnlocked(true);
   }
 
-  async function handleCreateNewVault(pass, ephemeral = false) {
+  async function handleCreateNewVault(pass, ephemeral = false, vaultId = '') {
     const initial = createInitialState();
-    initial.settings.theme = theme;
+    initial.settings.theme = customTheme.surfaceMode;
+    initial.settings.customTheme = customTheme;
+    initial.settings.cloudVaultId = vaultId || '';
+
+    deviceIdRef.current = getOrCreateDeviceId(ephemeral);
     setIsEphemeral(Boolean(ephemeral));
+
+    if (vaultId) {
+      setSyncIndicator('syncing');
+      const pushRes = await autoPushCloudVault(initial, vaultId, pass, deviceIdRef.current).catch(
+        () => ({ ok: false, anchorId: '' })
+      );
+      if (pushRes.anchorId) {
+        initial.settings.cloudAnchorId = pushRes.anchorId;
+      }
+      if (pushRes.ok) {
+        lastCloudRevRef.current = initial.revision;
+        setSyncIndicator('ok');
+        setSyncStatusText(`Đã khởi tạo & đồng bộ tự động lúc ${formatClockNow()}`);
+      } else {
+        lastCloudRevRef.current = 0;
+        setSyncIndicator('err');
+      }
+    } else {
+      lastCloudRevRef.current = initial.revision;
+    }
+
     if (!ephemeral) {
       await saveEncryptedState(initial, pass);
+      saveVaultMeta({ cloudVaultId: vaultId || '' });
+      setSavedVaultId(vaultId || '');
       setVaultExists(true);
     }
     setSessionPassphrase(pass);
@@ -214,11 +437,52 @@ export default function App() {
     setIsUnlocked(true);
   }
 
+  async function handleCloudLogin(vaultId, pass, ephemeral = false) {
+    const pulled = await autoPullCloudVault(vaultId, pass);
+    if (!pulled.found || !pulled.state || !Array.isArray(pulled.state.wallets)) {
+      throw new Error('CLOUD_VAULT_NOT_FOUND');
+    }
+
+    const hydrated = {
+      ...pulled.state,
+      settings: {
+        ...pulled.state.settings,
+        cloudVaultId: pulled.cleanVaultId || vaultId,
+        cloudAnchorId: pulled.anchorId || pulled.state.settings?.cloudAnchorId || '',
+      },
+    };
+
+    deviceIdRef.current = getOrCreateDeviceId(ephemeral);
+    setIsEphemeral(Boolean(ephemeral));
+    lastCloudRevRef.current = Number(hydrated.revision) || 1;
+
+    if (hydrated.settings?.customTheme) {
+      setCustomTheme(hydrated.settings.customTheme);
+    }
+    if (!ephemeral) {
+      await saveEncryptedState(hydrated, pass);
+      saveVaultMeta({ cloudVaultId: hydrated.settings.cloudVaultId });
+      setSavedVaultId(hydrated.settings.cloudVaultId);
+      setVaultExists(true);
+    }
+    setSessionPassphrase(pass);
+    setFinanceState(hydrated);
+    setSyncIndicator('ok');
+    setSyncStatusText(`Đã đồng bộ từ Cloud (#${hydrated.revision}) lúc ${formatClockNow()}`);
+    lastActivityRef.current = Date.now();
+    setIsUnlocked(true);
+  }
+
   async function handlePairRemoteDevice(tokenStr, pass, ephemeral = false) {
     const cfg = await parsePairingToken(tokenStr, pass);
     const pulled = await pullFromGoogleDriveSync(pass, cfg);
     const nextState = pulled.empty || !pulled.state ? createInitialState() : pulled.state;
+    deviceIdRef.current = getOrCreateDeviceId(ephemeral);
     setIsEphemeral(Boolean(ephemeral));
+    lastCloudRevRef.current = Number(nextState.revision) || 1;
+    if (nextState.settings?.customTheme) {
+      setCustomTheme(nextState.settings.customTheme);
+    }
     if (!ephemeral) {
       await saveEncryptedState(nextState, pass);
       await saveEncryptedSyncConfig(cfg, pass);
@@ -236,9 +500,16 @@ export default function App() {
     if (!restored || !Array.isArray(restored.wallets)) {
       throw new Error('INVALID_BACKUP_SCHEMA');
     }
+    deviceIdRef.current = getOrCreateDeviceId(ephemeral);
     setIsEphemeral(Boolean(ephemeral));
+    lastCloudRevRef.current = Number(restored.revision) || 1;
+    if (restored.settings?.customTheme) {
+      setCustomTheme(restored.settings.customTheme);
+    }
     if (!ephemeral) {
       await saveEncryptedState(restored, pass);
+      saveVaultMeta({ cloudVaultId: restored.settings?.cloudVaultId || '' });
+      setSavedVaultId(restored.settings?.cloudVaultId || '');
       setVaultExists(true);
     }
     setSessionPassphrase(pass);
@@ -247,13 +518,33 @@ export default function App() {
     setIsUnlocked(true);
   }
 
-  function handleToggleTheme() {
-    const nextTheme = theme === 'dark' ? 'light' : 'dark';
-    setTheme(nextTheme);
+  function handleCycleSurfaceMode() {
+    const order = ['light', 'dark', 'oled'];
+    const nextMode = order[(order.indexOf(customTheme.surfaceMode) + 1) % order.length];
+    const nextTheme = { ...customTheme, surfaceMode: nextMode };
+    setCustomTheme(nextTheme);
     if (isUnlocked && financeState) {
       commitState((s) => ({
         ...s,
-        settings: { ...s.settings, theme: nextTheme },
+        revision: (Number(s.revision) || 1) + 1,
+        updatedAt: new Date().toISOString(),
+        settings: { ...s.settings, theme: nextMode, customTheme: nextTheme },
+      }));
+    }
+  }
+
+  function handleUpdateCustomTheme(nextTheme) {
+    setCustomTheme(nextTheme);
+    if (isUnlocked && financeState) {
+      commitState((s) => ({
+        ...s,
+        revision: (Number(s.revision) || 1) + 1,
+        updatedAt: new Date().toISOString(),
+        settings: {
+          ...s.settings,
+          theme: nextTheme.surfaceMode,
+          customTheme: nextTheme,
+        },
       }));
     }
   }
@@ -265,18 +556,116 @@ export default function App() {
     }));
   }
 
-  async function handleQuickCloudSync() {
-    if (!syncConfig?.scriptUrl || !syncConfig?.syncSecret) {
-      setShowSettingsModal(true);
-      return;
+  async function handleEnableAutoCloudSync(cleanVaultId, effectivePass) {
+    if (!financeState) return;
+    if (!deviceIdRef.current) {
+      deviceIdRef.current = getOrCreateDeviceId(isEphemeral);
+    }
+    const nextState = {
+      ...financeState,
+      revision: (Number(financeState.revision) || 1) + 1,
+      updatedAt: new Date().toISOString(),
+      settings: {
+        ...financeState.settings,
+        cloudVaultId: cleanVaultId,
+        cloudAnchorId: '',
+      },
+    };
+    const res = await autoPushCloudVault(nextState, cleanVaultId, effectivePass, deviceIdRef.current);
+    if (!res.ok) {
+      throw new Error('Không thể kết nối máy chủ trung chuyển Cloud.');
+    }
+    const finalState = res.anchorId
+      ? {
+          ...nextState,
+          settings: { ...nextState.settings, cloudAnchorId: res.anchorId },
+        }
+      : nextState;
+
+    lastCloudRevRef.current = finalState.revision;
+    setSessionPassphrase(effectivePass);
+    setFinanceState(finalState);
+    if (!isEphemeral) {
+      await saveEncryptedState(finalState, effectivePass);
+      await saveEncryptedSyncConfig(syncConfig, effectivePass);
+      saveVaultMeta({ cloudVaultId: cleanVaultId });
+      setSavedVaultId(cleanVaultId);
+    }
+    setSyncIndicator('ok');
+    setSyncStatusText(`Đã đồng bộ tự động #${finalState.revision} lúc ${formatClockNow()}`);
+  }
+
+  async function handleTriggerAutoSyncNow() {
+    if (!financeState || !activeCloudVaultId || !sessionPassphrase) {
+      setSettingsModalTab('sync');
+      return '';
+    }
+    if (!deviceIdRef.current) {
+      deviceIdRef.current = getOrCreateDeviceId(isEphemeral);
     }
     setSyncIndicator('syncing');
     try {
-      await pushToGoogleDriveSync(financeState, sessionPassphrase, syncConfig);
+      const pulled = await autoPullCloudVault(activeCloudVaultId, sessionPassphrase, {
+        knownAnchorId: financeState.settings?.cloudAnchorId || '',
+      });
+      const localRev = Number(financeState.revision) || 1;
+      if (pulled.found && pulled.state && pulled.revision > localRev) {
+        applyRemoteState(pulled.state, pulled.anchorId);
+        return `Đã kéo bản mới nhất (#${pulled.revision}) từ Cloud về máy!`;
+      }
+      const pushed = await autoPushCloudVault(
+        financeState,
+        activeCloudVaultId,
+        sessionPassphrase,
+        deviceIdRef.current
+      );
+      if (!pushed.ok) {
+        setSyncIndicator('err');
+        throw new Error('Không kết nối được relay Cloud');
+      }
+      lastCloudRevRef.current = localRev;
       setSyncIndicator('ok');
-      setTimeout(() => setSyncIndicator(''), 3000);
-    } catch {
+      setSyncStatusText(`Đã đồng bộ tự động #${localRev} lúc ${formatClockNow()}`);
+      return `Đã đồng bộ bản mã hóa (#${localRev}) lên Cloud thành công!`;
+    } catch (err) {
       setSyncIndicator('err');
+      throw err;
+    }
+  }
+
+  async function handleQuickSyncButton() {
+    if (activeCloudVaultId) {
+      try {
+        await handleTriggerAutoSyncNow();
+      } catch {
+        // Error already shown via syncIndicator
+      }
+      return;
+    }
+    if (syncConfig?.scriptUrl && syncConfig?.syncSecret) {
+      setSyncIndicator('syncing');
+      try {
+        await pushToGoogleDriveSync(financeState, sessionPassphrase, syncConfig);
+        setSyncIndicator('ok');
+        setSyncStatusText(`Đã đẩy lên Google Drive lúc ${formatClockNow()}`);
+      } catch {
+        setSyncIndicator('err');
+      }
+      return;
+    }
+    setSettingsModalTab('sync');
+  }
+
+  function handleApplyPwaUpdate() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistration().then((reg) => {
+        if (reg?.waiting) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+        window.location.reload();
+      });
+    } else {
+      window.location.reload();
     }
   }
 
@@ -293,12 +682,19 @@ export default function App() {
     return (
       <LockGate
         hasVault={vaultExists}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
+        savedVaultId={savedVaultId}
+        surfaceMode={customTheme.surfaceMode}
+        onToggleTheme={handleCycleSurfaceMode}
         onUnlock={handleUnlock}
         onCreateNewVault={handleCreateNewVault}
+        onCloudLogin={handleCloudLogin}
         onPairRemoteDevice={handlePairRemoteDevice}
         onRestoreBackupFile={handleRestoreBackupFile}
+        onResetLocalVault={async () => {
+          await wipeLocalDeviceVault();
+          setVaultExists(false);
+          setSavedVaultId('');
+        }}
       />
     );
   }
@@ -316,7 +712,9 @@ export default function App() {
             <div className="brand-mark">₫</div>
             <div>
               <div className="brand-title">Sổ Tài Chính</div>
-              <div className="brand-subtitle">AES-256 Private Vault</div>
+              <div className="brand-subtitle">
+                v{APP_VERSION} • {activeCloudVaultId ? 'Auto Cloud E2EE' : 'Private Vault'}
+              </div>
             </div>
           </div>
 
@@ -328,6 +726,14 @@ export default function App() {
               onClick={() => setActiveView('dashboard')}
             >
               <IconOverview /> Tổng quan &amp; Tài sản
+            </button>
+            <button
+              type="button"
+              id="nav-charts"
+              className={`nav-item ${activeView === 'charts' ? 'active' : ''}`}
+              onClick={() => setActiveView('charts')}
+            >
+              <IconChart /> Biểu đồ TradingView
             </button>
             <button
               type="button"
@@ -366,12 +772,21 @@ export default function App() {
           >
             <IconPlus size={16} /> Ghi giao dịch mới
           </button>
+          <button
+            type="button"
+            id="sidebar-rgb-theme-btn"
+            className="btn btn-secondary btn-sm"
+            style={{ width: '100%' }}
+            onClick={() => setSettingsModalTab('theme')}
+          >
+            <IconPalette size={15} /> Đổi Màu RGB &amp; Nền
+          </button>
           <div style={{ display: 'flex', gap: '0.4rem' }}>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               style={{ flex: 1 }}
-              onClick={() => setShowSettingsModal(true)}
+              onClick={() => setSettingsModalTab('sync')}
             >
               <IconSettings size={15} /> Đồng bộ &amp; Cài đặt
             </button>
@@ -390,6 +805,19 @@ export default function App() {
 
       {/* Main Workspace */}
       <main className="main-workspace">
+        {pwaUpdateReady && (
+          <div className="update-banner">
+            <span>Đã có bản cập nhật Sổ Tài Chính mới!</span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleApplyPwaUpdate}
+            >
+              Tải lại để cập nhật ngay
+            </button>
+          </div>
+        )}
+
         <header className="topbar">
           <div className="page-heading">
             <h1>{currentMeta.title}</h1>
@@ -440,12 +868,22 @@ export default function App() {
 
             <button
               type="button"
+              id="open-rgb-palette-btn"
+              className="icon-btn"
+              title="Bảng đổi màu RGB & Nền (Sáng/Tối/OLED)"
+              onClick={() => setSettingsModalTab('theme')}
+            >
+              <IconPalette />
+            </button>
+
+            <button
+              type="button"
               id="toggle-theme-btn"
               className="icon-btn"
-              title="Chuyển chế độ Sáng / Tối"
-              onClick={handleToggleTheme}
+              title="Đổi nhanh chế độ Sáng / Tối / OLED"
+              onClick={handleCycleSurfaceMode}
             >
-              <IconTheme dark={theme === 'dark'} />
+              <IconTheme dark={customTheme.surfaceMode !== 'light'} />
             </button>
 
             <button
@@ -453,11 +891,11 @@ export default function App() {
               id="quick-sync-btn"
               className="icon-btn"
               title={
-                syncConfig?.scriptUrl
-                  ? 'Đồng bộ ngay lên Google Drive'
-                  : 'Thiết lập đồng bộ Google Drive'
+                activeCloudVaultId
+                  ? `Đồng bộ tự động ngay (Sổ: ${activeCloudVaultId})`
+                  : 'Kích hoạt Đồng bộ Tự động đa thiết bị'
               }
-              onClick={handleQuickCloudSync}
+              onClick={handleQuickSyncButton}
             >
               <IconSync />
             </button>
@@ -466,8 +904,8 @@ export default function App() {
               type="button"
               id="open-settings-btn"
               className="icon-btn"
-              title="Cài đặt & Đồng bộ đa thiết bị"
-              onClick={() => setShowSettingsModal(true)}
+              title="Cài đặt & Đồng bộ tự động"
+              onClick={() => setSettingsModalTab('sync')}
             >
               <IconSettings />
             </button>
@@ -484,22 +922,30 @@ export default function App() {
           </div>
         </header>
 
-        {(isEphemeral || syncIndicator) && (
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+        {/* Live Status Badges Strip */}
+        {(isEphemeral || syncIndicator || activeCloudVaultId) && (
+          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
             {isEphemeral && (
               <span className="badge badge-terracotta">
-                Chế độ Máy công ty (Chỉ giữ trên RAM • Tự che số khi đổi tab • Đóng tab xóa trắng 100%)
+                Chế độ Máy công ty (Chỉ giữ RAM • Tự che số khi đổi tab)
+              </span>
+            )}
+            {activeCloudVaultId && syncIndicator === '' && (
+              <span className="badge badge-neutral money-num">
+                Auto Sync: {activeCloudVaultId}
               </span>
             )}
             {syncIndicator === 'syncing' && (
-              <span className="badge badge-amber">Đang đồng bộ bản mã hóa lên Google Drive...</span>
+              <span className="badge badge-amber">Đang đồng bộ mã hóa AES-256...</span>
             )}
             {syncIndicator === 'ok' && (
-              <span className="badge badge-in">Đã đồng bộ an toàn lên Google Drive!</span>
+              <span className="badge badge-in">
+                {syncStatusText || 'Đã đồng bộ tự động!'}
+              </span>
             )}
             {syncIndicator === 'err' && (
               <span className="badge badge-out">
-                Đồng bộ thất bại — Kiểm tra cấu hình trong mục Cài đặt.
+                {syncStatusText || 'Đồng bộ Cloud tạm gián đoạn — Dữ liệu trên máy vẫn an toàn.'}
               </span>
             )}
           </div>
@@ -520,6 +966,17 @@ export default function App() {
             state={financeState}
             overview={overview}
             masked={masked}
+            chartScope={chartScope}
+            onChartScopeChange={setChartScope}
+            onOpenOpeningModal={() => setShowOpeningModal(true)}
+            onDismissOpeningBanner={() =>
+              commitState((s) => ({
+                ...s,
+                revision: (Number(s.revision) || 1) + 1,
+                updatedAt: new Date().toISOString(),
+                settings: { ...s.settings, openingSetupDismissed: true },
+              }))
+            }
             onPayBill={(billId) =>
               commitState((s) =>
                 payRecurringBill(s, billId, overview.window.cycleKey)
@@ -533,6 +990,63 @@ export default function App() {
             onNavigate={(view) => setActiveView(view)}
             onOpenCardSettle={() => setActiveView('wallets')}
           />
+        )}
+
+        {activeView === 'charts' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+            <TradingChart
+              state={financeState}
+              masked={masked}
+              scopeId={chartScope}
+              onScopeChange={setChartScope}
+            />
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2 className="panel-title">Theo Dõi Nhanh Từng Khoản Tài Sản &amp; Ví</h2>
+                  <p className="panel-subtitle">
+                    Bấm vào bất kỳ tài khoản ngân hàng, ví điện tử, thẻ tín dụng hay danh mục đầu tư nào để soi biểu đồ riêng
+                  </p>
+                </div>
+              </div>
+              <div className="grid-2" style={{ marginBottom: 0 }}>
+                <div className="divide-list">
+                  {(financeState.wallets || []).map((w) => (
+                    <div className="list-row" key={w.id}>
+                      <div className="row-main">
+                        <div className="row-title">{w.name}</div>
+                        <div className="row-meta">{w.type === 'credit' ? 'Dư nợ thẻ' : 'Tài khoản thanh khoản'}</div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${chartScope === `wallet:${w.id}` ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setChartScope(`wallet:${w.id}`)}
+                      >
+                        <IconChart size={14} /> Soi biểu đồ
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="divide-list">
+                  {(financeState.investments || []).map((inv) => (
+                    <div className="list-row" key={inv.id}>
+                      <div className="row-main">
+                        <div className="row-title">{inv.name}</div>
+                        <div className="row-meta">Kênh Đầu tư &amp; Tiết kiệm</div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${chartScope === `inv:${inv.id}` ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => setChartScope(`inv:${inv.id}`)}
+                      >
+                        <IconChart size={14} /> Soi biểu đồ
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          </div>
         )}
 
         {activeView === 'cashflow' && (
@@ -578,6 +1092,8 @@ export default function App() {
             onDeleteInstallment={(instId) =>
               commitState((s) => deleteInstallment(s, instId))
             }
+            onInspectChart={(scope) => setInspectChartScope(scope)}
+            onOpenOpeningModal={() => setShowOpeningModal(true)}
           />
         )}
 
@@ -589,6 +1105,9 @@ export default function App() {
             onAddTransaction={(tx) => commitState((s) => addTransaction(s, tx))}
             onUpsertInvestment={(inv) =>
               commitState((s) => upsertInvestmentChannel(s, inv))
+            }
+            onSetInvestmentOpening={(payload) =>
+              commitState((s) => setInvestmentOpeningBalance(s, payload))
             }
             onUpdateValuation={(payload) =>
               commitState((s) => updateInvestmentValuation(s, payload))
@@ -608,6 +1127,7 @@ export default function App() {
             onSettleDebt={(payload) =>
               commitState((s) => settleDebtRecord(s, payload))
             }
+            onInspectChart={(scope) => setInspectChartScope(scope)}
           />
         )}
       </main>
@@ -670,19 +1190,58 @@ export default function App() {
         />
       )}
 
-      {showSettingsModal && (
+      {showOpeningModal && (
+        <OpeningBalanceModal
+          state={financeState}
+          onClose={() => setShowOpeningModal(false)}
+          onSaveOpeningBalances={(payload) =>
+            commitState((s) => setOpeningBalances(s, payload))
+          }
+        />
+      )}
+
+      {inspectChartScope && (
+        <div className="modal-backdrop" onClick={() => setInspectChartScope(null)}>
+          <div
+            className="modal-card tv-modal-card"
+            role="dialog"
+            aria-label="Biểu đồ tài khoản chi tiết"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <TradingChart
+              state={financeState}
+              masked={masked}
+              scopeId={inspectChartScope}
+              onScopeChange={setInspectChartScope}
+              onClose={() => setInspectChartScope(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {settingsModalTab && (
         <SettingsSyncModal
           state={financeState}
           syncConfig={syncConfig}
+          customTheme={customTheme}
           passphrase={sessionPassphrase}
           isEphemeral={isEphemeral}
-          onClose={() => setShowSettingsModal(false)}
+          initialTab={settingsModalTab}
+          appVersion={APP_VERSION}
+          syncStatusText={syncStatusText}
+          onClose={() => setSettingsModalTab(null)}
           onUpdateSettings={(partial) =>
             commitState((s) => ({
               ...s,
+              revision: (Number(s.revision) || 1) + 1,
+              updatedAt: new Date().toISOString(),
               settings: { ...s.settings, ...partial },
             }))
           }
+          onUpdateCustomTheme={handleUpdateCustomTheme}
+          onEnableAutoCloudSync={handleEnableAutoCloudSync}
+          onTriggerAutoSyncNow={handleTriggerAutoSyncNow}
+          onOpenOpeningModal={() => setShowOpeningModal(true)}
           onSaveSyncConfig={async (cfg) => {
             setSyncConfig(cfg);
             if (!isEphemeral) {
@@ -702,15 +1261,38 @@ export default function App() {
             }
           }}
           onChangePassphrase={async (nextPass) => {
+            const updatedState = {
+              ...financeState,
+              revision: (Number(financeState.revision) || 1) + 1,
+              updatedAt: new Date().toISOString(),
+              settings: {
+                ...financeState.settings,
+                cloudAnchorId: '',
+              },
+            };
             if (!isEphemeral) {
-              await saveEncryptedState(financeState, nextPass);
+              await saveEncryptedState(updatedState, nextPass);
               await saveEncryptedSyncConfig(syncConfig, nextPass);
             }
             setSessionPassphrase(nextPass);
+            setFinanceState(updatedState);
+            if (updatedState.settings?.cloudVaultId) {
+              const devId = deviceIdRef.current || getOrCreateDeviceId(isEphemeral);
+              const pushed = await autoPushCloudVault(
+                updatedState,
+                updatedState.settings.cloudVaultId,
+                nextPass,
+                devId
+              ).catch(() => ({ ok: false }));
+              if (pushed.ok) {
+                lastCloudRevRef.current = updatedState.revision;
+              }
+            }
           }}
           onWipeDevice={async () => {
             await wipeLocalDeviceVault();
             setVaultExists(false);
+            setSavedVaultId('');
             handleLockNow();
           }}
         />

@@ -316,6 +316,46 @@ export function deleteTransaction(state, txId) {
 export function upsertWallet(state, walletInput) {
   const isCredit = walletInput.type === 'credit';
   const existing = state.wallets.find((w) => w.id === walletInput.id);
+  const nextBalance = isCredit ? 0 : Math.round(Number(walletInput.balance) || 0);
+  const nextDebt = isCredit ? Math.round(Number(walletInput.currentDebt) || 0) : 0;
+
+  const prevMetric = existing
+    ? isCredit
+      ? Number(existing.currentDebt) || 0
+      : Number(existing.balance) || 0
+    : 0;
+  const nextMetric = isCredit ? nextDebt : nextBalance;
+  const delta = nextMetric - prevMetric;
+
+  const prevHistory = existing?.history || [];
+  const hasExistingTx = existing
+    ? (state.transactions || []).some(
+        (t) => t.walletId === existing.id || t.toWalletId === existing.id
+      )
+    : false;
+  const isOpening =
+    walletInput.isOpening !== undefined
+      ? Boolean(walletInput.isOpening)
+      : !existing || (prevMetric === 0 && prevHistory.length === 0 && !hasExistingTx);
+
+  const nextHistory =
+    delta !== 0
+      ? [
+          {
+            id: makeId('wh'),
+            date: walletInput.date || getTodayISO(),
+            createdAt: new Date().toISOString(),
+            delta,
+            balanceAfter: nextMetric,
+            opening: isOpening,
+            note: isOpening
+              ? 'Số dư có sẵn đầu kỳ (không tính dòng tiền kỳ này)'
+              : 'Điều chỉnh số dư trực tiếp',
+          },
+          ...prevHistory,
+        ]
+      : prevHistory;
+
   const normalized = {
     id: existing?.id || walletInput.id || makeId('w'),
     name: String(walletInput.name || 'Ví mới').trim(),
@@ -326,12 +366,13 @@ export function upsertWallet(state, walletInput) {
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean),
-    balance: isCredit ? 0 : Math.round(Number(walletInput.balance) || 0),
+    balance: nextBalance,
     creditLimit: isCredit ? Math.round(Number(walletInput.creditLimit) || 0) : 0,
-    currentDebt: isCredit ? Math.round(Number(walletInput.currentDebt) || 0) : 0,
+    currentDebt: nextDebt,
     statementDay: isCredit ? Math.max(1, Math.min(28, Number(walletInput.statementDay) || 20)) : 0,
     dueDay: isCredit ? Math.max(1, Math.min(28, Number(walletInput.dueDay) || 5)) : 0,
-    color: walletInput.color || existing?.color || '#CC4929',
+    color: walletInput.color || existing?.color || '#C84628',
+    history: nextHistory,
   };
 
   const nextWallets = existing
@@ -496,11 +537,13 @@ export function upsertInvestmentChannel(state, input) {
             {
               id: makeId('ivh'),
               date: getTodayISO(),
+              createdAt: new Date().toISOString(),
               type: 'init',
+              opening: true,
               amount: initialPrincipal,
               valueAfter: initialValue,
               principalAfter: initialPrincipal,
-              note: 'Số dư khởi tạo ban đầu',
+              note: 'Số dư có sẵn từ trước (Đầu kỳ)',
             },
           ]
         : [],
@@ -508,6 +551,111 @@ export function upsertInvestmentChannel(state, input) {
   return touchState({
     ...state,
     investments: [...state.investments, newChannel],
+  });
+}
+
+export function setInvestmentOpeningBalance(
+  state,
+  { investmentId, principal, currentValue, date, note }
+) {
+  const cleanPrincipal = Math.max(0, Math.round(Number(principal) || 0));
+  const cleanVal =
+    currentValue !== undefined && currentValue !== null && currentValue !== ''
+      ? Math.max(0, Math.round(Number(currentValue) || 0))
+      : cleanPrincipal;
+  const snapDate = date || getTodayISO();
+
+  return touchState({
+    ...state,
+    investments: state.investments.map((inv) => {
+      if (inv.id !== investmentId) return inv;
+      const pnl = cleanVal - cleanPrincipal;
+      const hadCashflow = (inv.history || []).some(
+        (h) => h.type === 'deposit' || h.type === 'withdraw'
+      );
+      return {
+        ...inv,
+        totalDeposited: hadCashflow
+          ? Math.max(cleanPrincipal, Number(inv.totalDeposited) || 0)
+          : cleanPrincipal,
+        totalWithdrawn: hadCashflow ? Number(inv.totalWithdrawn) || 0 : 0,
+        netPrincipal: cleanPrincipal,
+        currentValue: cleanVal,
+        history: [
+          {
+            id: makeId('ivh'),
+            date: snapDate,
+            createdAt: new Date().toISOString(),
+            type: 'opening',
+            opening: true,
+            amount: cleanPrincipal,
+            valueAfter: cleanVal,
+            principalAfter: cleanPrincipal,
+            pnlAfter: pnl,
+            note: String(note || 'Khoản tiết kiệm / đầu tư có sẵn từ trước (Đầu kỳ)').trim(),
+          },
+          ...(inv.history || []),
+        ],
+      };
+    }),
+  });
+}
+
+export function setOpeningBalances(state, { wallets = [], investments = [], date } = {}) {
+  const snapDate = date || getTodayISO();
+  let next = state;
+
+  for (const wInput of wallets) {
+    const existing = next.wallets.find((w) => w.id === wInput.id);
+    if (!existing) continue;
+    const isCredit = existing.type === 'credit';
+    const nextBalance = isCredit ? 0 : Math.round(Number(wInput.balance) || 0);
+    const nextDebt = isCredit ? Math.round(Number(wInput.currentDebt) || 0) : 0;
+    const unchanged = isCredit
+      ? nextDebt === (Number(existing.currentDebt) || 0)
+      : nextBalance === (Number(existing.balance) || 0);
+    if (unchanged) continue;
+
+    next = upsertWallet(next, {
+      ...existing,
+      balance: nextBalance,
+      currentDebt: nextDebt,
+      date: snapDate,
+      isOpening: true,
+    });
+  }
+
+  for (const invInput of investments) {
+    const existing = next.investments.find((i) => i.id === invInput.id);
+    if (!existing) continue;
+    const cleanPrincipal = Math.max(0, Math.round(Number(invInput.principal) || 0));
+    const cleanVal =
+      invInput.currentValue !== undefined &&
+      invInput.currentValue !== null &&
+      invInput.currentValue !== ''
+        ? Math.max(0, Math.round(Number(invInput.currentValue) || 0))
+        : cleanPrincipal;
+    if (
+      cleanPrincipal === (Number(existing.netPrincipal) || 0) &&
+      cleanVal === (Number(existing.currentValue) || 0)
+    ) {
+      continue;
+    }
+    next = setInvestmentOpeningBalance(next, {
+      investmentId: existing.id,
+      principal: cleanPrincipal,
+      currentValue: cleanVal,
+      date: snapDate,
+      note: invInput.note || 'Số dư tích lũy có sẵn từ trước (Đầu kỳ)',
+    });
+  }
+
+  return touchState({
+    ...next,
+    settings: {
+      ...next.settings,
+      openingSetupDismissed: true,
+    },
   });
 }
 
@@ -532,6 +680,7 @@ export function updateInvestmentValuation(state, { investmentId, currentValue, n
           {
             id: makeId('ivh'),
             date: snapDate,
+            createdAt: new Date().toISOString(),
             type: 'valuation',
             amount: cleanVal,
             valueAfter: cleanVal,

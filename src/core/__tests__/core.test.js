@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { deriveCloudAddresses, normalizeVaultId } from '../autoCloudSync.js';
+import { buildTradingSeries, getTrackableScopes } from '../chartEngine.js';
 import {
   createPairingToken,
   decryptPayload,
@@ -17,12 +19,21 @@ import {
   payRecurringBill,
   recordInstallmentMonth,
   recordSideProjectPayment,
+  setInvestmentOpeningBalance,
+  setOpeningBalances,
   settleDebtRecord,
   updateInvestmentValuation,
   upsertSideProject,
   upsertWallet,
 } from '../financeEngine.js';
 import { formatVND, parseQuickCommand, parseShorthandAmount } from '../quickParser.js';
+import {
+  COLOR_PRESETS,
+  clampByte,
+  hexToRgb,
+  normalizeRgb,
+  rgbToHex,
+} from '../themeEngine.js';
 
 describe('cryptoVault AES-256-GCM & Device Pairing', () => {
   it('encrypts and decrypts state integrity and blocks wrong passphrase or tampering', async () => {
@@ -312,4 +323,136 @@ describe('financeEngine Double-Entry Accounting & Wealth Modules', () => {
     expect(ov.creditCardDebt).toBe(0);
     expect(ov.cycleExpense).toBe(850000);
   });
+
+  it('records pre-existing savings and bank opening balances without inflating current-month inflow or chart spikes', () => {
+    let s = createInitialState();
+    s = setOpeningBalances(s, {
+      wallets: [
+        { id: 'w_bank_main', balance: 15000000 },
+        { id: 'w_credit_main', currentDebt: 3000000 },
+      ],
+      investments: [
+        { id: 'inv_momo_flex', principal: 35000000, currentValue: 35000000 },
+        { id: 'inv_crypto', principal: 20000000, currentValue: 22000000 },
+      ],
+      date: '2026-12-01',
+    });
+
+    const ov = computeFinancialOverview(s, '2026-12-08');
+    expect(s.transactions.length).toBe(0);
+    expect(ov.cycleIncome).toBe(0); // Pre-existing savings MUST NOT count as monthly inflow!
+    expect(ov.cycleExpense).toBe(0);
+    expect(ov.liquidCash).toBe(15000000);
+    expect(ov.investmentTotalValue).toBe(57000000);
+    expect(ov.creditCardDebt).toBe(3000000);
+    expect(ov.netWorth).toBe(69000000);
+
+    // Chart baseline must remain flat at opening balance (periodDelta === 0)
+    const seriesNet = buildTradingSeries(s, 'all_networth', '1D');
+    expect(seriesNet.currentBalance).toBe(69000000);
+    expect(seriesNet.periodDelta).toBe(0);
+    expect(seriesNet.candles[seriesNet.candles.length - 1].close).toBe(69000000);
+    expect(seriesNet.candles[0].open).toBe(69000000);
+
+    // Standalone investment opening helper also keeps cycleIncome = 0
+    s = setInvestmentOpeningBalance(s, {
+      investmentId: 'inv_momo_flex',
+      principal: 40000000,
+      currentValue: 40500000,
+      date: '2026-12-01',
+    });
+    const ov2 = computeFinancialOverview(s, '2026-12-08');
+    expect(ov2.cycleIncome).toBe(0);
+    expect(ov2.netWorth).toBe(74500000);
+  });
 });
+
+describe('chartEngine TradingView OHLC & Per-Account Tracking', () => {
+  it('builds accurate OHLC candles for overall net worth and individual wallet/investment scopes', () => {
+    let s = createInitialState();
+    s = setOpeningBalances(s, {
+      wallets: [{ id: 'w_bank_main', balance: 15000000 }],
+      investments: [{ id: 'inv_crypto', principal: 20000000, currentValue: 20000000 }],
+      date: '2026-12-01',
+    });
+
+    // Real income +25tr and real expense -3tr in main bank
+    s = addTransaction(s, {
+      kind: 'income',
+      amount: 25000000,
+      walletId: 'w_bank_main',
+      categoryId: 'cat_salary',
+      date: '2026-12-05',
+      note: 'Lương tháng 12',
+    });
+    s = addTransaction(s, {
+      kind: 'expense',
+      amount: 3000000,
+      walletId: 'w_bank_main',
+      categoryId: 'cat_food',
+      date: '2026-12-06',
+      note: 'Chi sinh hoạt',
+    });
+    // Crypto valuation rises +4tr
+    s = updateInvestmentValuation(s, {
+      investmentId: 'inv_crypto',
+      currentValue: 24000000,
+      date: '2026-12-07',
+      note: 'Crypto tăng giá',
+    });
+
+    const scopes = getTrackableScopes(s);
+    expect(scopes.some((sc) => sc.id === 'all_networth')).toBe(true);
+    expect(scopes.some((sc) => sc.id === 'wallet:w_bank_main')).toBe(true);
+    expect(scopes.some((sc) => sc.id === 'inv:inv_crypto')).toBe(true);
+
+    const netSeries = buildTradingSeries(s, 'all_networth', '1D');
+    expect(netSeries.currentBalance).toBe(61000000);
+    expect(netSeries.periodDelta).toBe(26000000);
+    expect(netSeries.candles[netSeries.candles.length - 1].close).toBe(61000000);
+
+    const bankSeries = buildTradingSeries(s, 'wallet:w_bank_main', '1D');
+    expect(bankSeries.currentBalance).toBe(37000000);
+    expect(bankSeries.periodDelta).toBe(22000000);
+    expect(bankSeries.candles[bankSeries.candles.length - 1].close).toBe(37000000);
+
+    const cryptoSeries = buildTradingSeries(s, 'inv:inv_crypto', '1D');
+    expect(cryptoSeries.currentBalance).toBe(24000000);
+    expect(cryptoSeries.periodDelta).toBe(4000000);
+    expect(cryptoSeries.candles[cryptoSeries.candles.length - 1].close).toBe(24000000);
+  });
+});
+
+describe('themeEngine RGB & Presets', () => {
+  it('converts RGB <-> Hex accurately and clamps out-of-range bytes', () => {
+    expect(clampByte(-12)).toBe(0);
+    expect(clampByte(305)).toBe(255);
+    expect(normalizeRgb([200, 70, 40])).toEqual([200, 70, 40]);
+    expect(rgbToHex([200, 70, 40])).toBe('#C84628');
+    expect(hexToRgb('#C84628')).toEqual([200, 70, 40]);
+    expect(COLOR_PRESETS.length).toBeGreaterThanOrEqual(8);
+  });
+});
+
+describe('autoCloudSync Deterministic Addressing & Validation', () => {
+  it('normalizes vault IDs and derives deterministic private cloud addresses', async () => {
+    expect(normalizeVaultId('Sổ Tài Chính 2026!')).toBe('so-tai-chinh-2026');
+
+    const a1 = await deriveCloudAddresses('so-ca-nhan-01', 'MatKhauManh#2026', 2500);
+    const a2 = await deriveCloudAddresses('  Sổ Cá Nhân 01 ', 'MatKhauManh#2026', 2500);
+    const aDiff = await deriveCloudAddresses('so-ca-nhan-01', 'MatKhauKhac#2026', 2500);
+
+    expect(a1.ntfyTopic).toBe(a2.ntfyTopic);
+    expect(a1.anchorSlot).toBe(a2.anchorSlot);
+    expect(a1.ntfyTopic).not.toBe(aDiff.ntfyTopic);
+    expect(a1.ntfyTopic.startsWith('tdt_v3_')).toBe(true);
+
+    await expect(deriveCloudAddresses('so-ca-nhan-01', '1234', 1000)).rejects.toThrow(
+      'CLOUD_PASSPHRASE_TOO_SHORT'
+    );
+    await expect(deriveCloudAddresses('ab', 'MatKhauManh#2026', 1000)).rejects.toThrow(
+      'INVALID_VAULT_ID'
+    );
+  });
+});
+
