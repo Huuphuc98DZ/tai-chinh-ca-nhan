@@ -1257,16 +1257,46 @@ function answerFinancialQuestion(userText, state, overview) {
     };
   }
 
-  if (/\b(tong tai san|net worth|tai san rong|hien co bao nhieu|bao nhieu tien|tinh hinh tai chinh|tong quan)\b/.test(norm)) {
-    const topSlices = (overview?.assetAllocation || [])
+  if (/\b(cong no|du an|cho vay|chua thu|phai thu|ai no|no minh)\b/.test(norm)) {
+    const unpaidProjects = (overview?.sideProjectsSummary || []).filter(
+      (p) => p.metrics.remainingAmount > 0
+    );
+    const openLoans = (overview?.debtsSummary || []).filter(
+      (d) => d.type === 'receivable' && d.metrics.remainingAmount > 0
+    );
+    const prjLines = unpaidProjects
       .slice(0, 5)
+      .map(
+        (p) =>
+          `• **${p.name}**: Còn chưa thu **${formatVND(p.metrics.remainingAmount)}** (Đã thu ${p.metrics.receivedPercent}% • Công việc ${p.metrics.workProgress}%)`
+      )
+      .join('\n');
+    const loanLines = openLoans
+      .slice(0, 5)
+      .map(
+        (d) =>
+          `• **${d.person}**${d.title ? ` (${d.title})` : ''}: Còn chưa thu **${formatVND(d.metrics.remainingAmount)}** (Đã thu ${d.metrics.settledPercent}%)`
+      )
+      .join('\n');
+
+    return {
+      engine: 'local',
+      reply: `**Tổng Công Nợ & Dự Án Còn Chưa Thu: ${formatVND(overview?.totalPendingReceivables || 0)}**\n• Dự án chưa thu: **${formatVND(overview?.sideProjectsReceivableTotal || 0)}** (${unpaidProjects.length} dự án)\n• Cho vay chưa thu: **${formatVND(overview?.receivableRemaining || 0)}** (${openLoans.length} khoản)\n• Mình đang đi vay: **${formatVND(overview?.payableRemaining || 0)}**${prjLines ? `\n\n**Dự án đang chờ thu:**\n${prjLines}` : ''}${loanLines ? `\n\n**Cho vay đang chờ thu:**\n${loanLines}` : ''}`,
+      actions: [],
+      quickReplies: ['Tổng tài sản hiện tại', 'Số dư các ví'],
+    };
+  }
+
+  if (/\b(tong tai san|net worth|tai san rong|hien co bao nhieu|bao nhieu tien|tinh hinh tai chinh|tong quan)\b/.test(norm)) {
+    const topSlices = (overview?.assetAllocationSummary || overview?.assetAllocation || [])
+      .slice(0, 6)
       .map((s) => `• **${s.label}**: ${formatVND(s.valueVnd)} (${s.percent}%)`)
       .join('\n');
     return {
       engine: 'local',
-      reply: `**Tổng Tài Sản Ròng (Net Worth): ${formatVND(overview?.netWorth || 0)}**\n• Thanh khoản Ngân hàng & Ví: **${formatVND(overview?.liquidCash || 0)}**\n• Tiết kiệm & Đầu tư (+Crypto): **${formatVND(overview?.investmentTotalValue || 0)}**\n• Nợ thẻ & Phải trả: **${formatVND(overview?.totalLiabilities || 0)}**${topSlices ? `\n\n**Cơ cấu tài sản chính:**\n${topSlices}` : ''}`,
+      reply: `**Tổng Tài Sản Ròng (Net Worth): ${formatVND(overview?.netWorth || 0)}**\n• Thanh khoản Ngân hàng & Ví: **${formatVND(overview?.liquidCash || 0)}**\n• Tiết kiệm & Đầu tư (+Crypto): **${formatVND(overview?.investmentTotalValue || 0)}**\n• Công nợ phải thu (+Dự án chờ thu): **${formatVND(overview?.totalPendingReceivables || 0)}**\n• Nợ thẻ & Phải trả: **${formatVND(overview?.totalLiabilities || 0)}**${topSlices ? `\n\n**Phân bổ nhóm tài sản:**\n${topSlices}` : ''}`,
       actions: [],
-      quickReplies: ['Số dư các ví', 'Chi tiêu kỳ này bao nhiêu?', 'Danh mục Crypto hiện tại'],
+      quickReplies: ['Công nợ & Dự án chưa thu hiện tại', 'Số dư các ví', 'Danh mục Crypto hiện tại'],
     };
   }
 

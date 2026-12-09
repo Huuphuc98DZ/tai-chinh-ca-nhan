@@ -1,7 +1,7 @@
 import { formatUsdt } from '../core/cryptoMarket.js';
 import { formatVND } from '../core/quickParser.js';
 import AssetAllocationDonut from './AssetAllocationDonut.jsx';
-import { IconBot, IconChart, IconCrypto } from './Icons.jsx';
+import { IconBot, IconChart, IconCrypto, IconReceivables } from './Icons.jsx';
 import TradingChart from './TradingChart.jsx';
 
 const KIND_BADGE = {
@@ -105,6 +105,14 @@ export default function DashboardView({
             </button>
             <button
               type="button"
+              id="hero-open-receivables-btn"
+              className="btn btn-sm hero-action-btn"
+              onClick={() => onNavigate?.('receivables')}
+            >
+              <IconReceivables size={14} /> Công Nợ &amp; Dự Án
+            </button>
+            <button
+              type="button"
               id="hero-open-ai-btn"
               className="btn btn-sm hero-action-btn"
               onClick={() => onNavigate?.('assistant')}
@@ -139,13 +147,17 @@ export default function DashboardView({
               )}
             </div>
           </div>
-          <div>
+          <div
+            style={{ cursor: 'pointer' }}
+            title="Bấm để mở tab Công Nợ & Dự Án"
+            onClick={() => onNavigate?.('receivables')}
+          >
             <div className="hero-stat-label">Phải thu Công nợ (+Dự án chờ thu)</div>
             <div className="hero-stat-val money-num">
               {formatVND(overview.receivableRemaining, { masked })}
               {overview.sideProjectsReceivableTotal > 0 && !masked && (
-                <span style={{ fontSize: '0.73rem', opacity: 0.85, display: 'block' }}>
-                  +{formatVND(overview.sideProjectsReceivableTotal, { compact: true })} dự án
+                <span style={{ fontSize: '0.73rem', opacity: 0.9, display: 'block' }}>
+                  +{formatVND(overview.sideProjectsReceivableTotal, { compact: true })} dự án chưa thu
                 </span>
               )}
             </div>

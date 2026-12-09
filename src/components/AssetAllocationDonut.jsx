@@ -8,8 +8,11 @@ export default function AssetAllocationDonut({
   onOpenOpeningModal,
   onNavigate,
 }) {
+  const [mode, setMode] = useState('summary'); // 'summary' | 'detail'
   const [activeId, setActiveId] = useState(null);
-  const slices = overview?.assetAllocation || [];
+  const summarySlices = overview?.assetAllocationSummary || [];
+  const detailSlices = overview?.assetAllocation || [];
+  const slices = mode === 'summary' ? summarySlices : detailSlices;
   const totalGross = slices.reduce((s, x) => s + x.valueVnd, 0);
 
   const activeSlice = slices.find((s) => s.id === activeId) || null;
@@ -41,21 +44,47 @@ export default function AssetAllocationDonut({
   }
 
   return (
-    <section className="panel allocation-panel" aria-label="Phân bổ tổng tài sản theo loại">
+    <section className="panel allocation-panel" aria-label="Phân bổ tổng tài sản theo nhóm">
       <div className="panel-header">
         <div>
           <h2 className="panel-title">Cơ Cấu Phân Bổ Tổng Tài Sản (Vòng Tròn &amp; Tỷ Trọng)</h2>
           <p className="panel-subtitle">
-            Theo dõi trực quan từng loại tài sản: VND ngân hàng, tiền mặt, tiết kiệm, USDT, BTC, ETH...
+            {mode === 'summary'
+              ? 'Nhóm tổng hợp trực quan: Tổng ngân hàng, ví điện tử, tiền mặt, tiết kiệm, tổng Crypto & công nợ'
+              : 'Chi tiết từng tài khoản ngân hàng, ví, quỹ tiết kiệm và từng đồng coin (BTC, ETH, USDT...)'}
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          <div className="segmented" role="group" aria-label="Chế độ xem vòng tròn tài sản">
+            <button
+              type="button"
+              id="donut-mode-summary"
+              className={mode === 'summary' ? 'active' : ''}
+              onClick={() => {
+                setMode('summary');
+                setActiveId(null);
+              }}
+            >
+              Tổng hợp
+            </button>
+            <button
+              type="button"
+              id="donut-mode-detail"
+              className={mode === 'detail' ? 'active' : ''}
+              onClick={() => {
+                setMode('detail');
+                setActiveId(null);
+              }}
+            >
+              Chi tiết
+            </button>
+          </div>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => onNavigate?.('crypto')}
           >
-            Mở Tab Crypto →
+            Tab Crypto →
           </button>
           <button
             type="button"
@@ -144,7 +173,7 @@ export default function AssetAllocationDonut({
                     {formatVND(totalGross, { compact: true, masked })}
                   </div>
                   <div className="donut-center-pct money-num">
-                    {slices.length} khoản tài sản
+                    {slices.length} {mode === 'summary' ? 'nhóm tài sản' : 'khoản tài sản'}
                   </div>
                 </>
               )}

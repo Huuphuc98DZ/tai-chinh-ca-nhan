@@ -29,7 +29,9 @@ import {
   addTransaction,
   computeFinancialOverview,
   createDebtRecord,
+  deleteDebtRecord,
   deleteInvestmentHistoryEntry,
+  deleteSideProjectPayment,
   deleteTransaction,
   deleteWalletHistoryEntry,
   getCycleWindow,
@@ -41,6 +43,7 @@ import {
   settleDebtRecord,
   updateInvestmentValuation,
   updateTransaction,
+  upsertDebtRecord,
   upsertSideProject,
   upsertWallet,
 } from '../financeEngine.js';
@@ -871,6 +874,157 @@ describe('assistantEngine AI Chatbot (Image OCR, Natural Commands & Forensic -25
     expect(resQa.reply).toContain('31.935.000');
   });
 });
+
+describe('v6.0.0 Công Nợ & Dự Án (Work vs Payment Progress) & Aggregated Donut Ring', () => {
+  it('separates work completion status from payment status and counts unpaid completed projects in receivables', () => {
+    let s = createInitialState();
+    // Completed-work project with 0% collected yet (must show unpaid & count 10tr in sideProjectsReceivableTotal!)
+    s = upsertSideProject(s, {
+      name: 'Dự án A - Hoàn thành công việc chưa thu',
+      client: 'Đối tác A',
+      status: 'completed',
+      workProgress: 100,
+      expectedValue: 10000000,
+      taxMode: 'personal_net',
+    });
+    // Active project with 50% already paid upfront (initialPaidAmount = 5tr / 10tr)
+    s = upsertSideProject(s, {
+      name: 'Dự án B - Đã thu 50%',
+      client: 'Đối tác B',
+      status: 'active',
+      workProgress: 60,
+      expectedValue: 10000000,
+      initialPaidAmount: 5000000,
+      taxMode: 'personal_net',
+    });
+
+    let ov = computeFinancialOverview(s, '2026-12-08');
+    const prjA = ov.sideProjectsSummary.find((p) => p.name.includes('Dự án A'));
+    const prjB = ov.sideProjectsSummary.find((p) => p.name.includes('Dự án B'));
+
+    expect(prjA.status).toBe('completed');
+    expect(prjA.metrics.workProgress).toBe(100);
+    expect(prjA.metrics.paymentStatus).toBe('unpaid');
+    expect(prjA.metrics.receivedPercent).toBe(0);
+    expect(prjA.metrics.remainingAmount).toBe(10000000);
+
+    expect(prjB.metrics.workProgress).toBe(60);
+    expect(prjB.metrics.paymentStatus).toBe('partial');
+    expect(prjB.metrics.receivedPercent).toBe(50);
+    expect(prjB.metrics.remainingAmount).toBe(5000000);
+
+    // Crucial fix: BOTH completed-unpaid (10tr) + active-partial (5tr) = 15tr pending!
+    expect(ov.sideProjectsReceivableTotal).toBe(15000000);
+
+    // Collect 50% (5tr) on Project A -> status remains completed, paymentStatus becomes 'partial' (50%)
+    s = recordSideProjectPayment(s, {
+      projectId: prjA.id,
+      percentOfNet: 50,
+      walletId: 'w_bank_main',
+      date: '2026-12-08',
+    });
+    ov = computeFinancialOverview(s, '2026-12-08');
+    const prjA2 = ov.sideProjectsSummary.find((p) => p.id === prjA.id);
+    expect(prjA2.metrics.paymentStatus).toBe('partial');
+    expect(prjA2.metrics.receivedPercent).toBe(50);
+    expect(ov.sideProjectsReceivableTotal).toBe(10000000);
+
+    // Delete payment milestone cleanly reverses transaction & resets Project A to unpaid
+    const pmtId = prjA2.payments[0].id;
+    s = deleteSideProjectPayment(s, prjA.id, pmtId);
+    ov = computeFinancialOverview(s, '2026-12-08');
+    expect(ov.sideProjectsReceivableTotal).toBe(15000000);
+    expect(ov.liquidCash).toBe(0);
+  });
+
+  it('tracks loans/debts partial collection (0% / 50% / 100%) plus edit, delete, and unified receivables totals', () => {
+    let s = createInitialState();
+    // Pre-existing loan of 8tr with 4tr (50%) already collected
+    s = createDebtRecord(s, {
+      type: 'receivable',
+      person: 'Bạn A',
+      title: 'Cho mượn đợt 1',
+      amount: 8000000,
+      initialSettledAmount: 4000000,
+      walletId: 'existing',
+      date: '2026-12-01',
+    });
+    // Unpaid loan of 5tr (0%)
+    s = createDebtRecord(s, {
+      type: 'receivable',
+      person: 'Bạn B',
+      title: 'Cho mượn đợt 2',
+      amount: 5000000,
+      walletId: 'existing',
+      date: '2026-12-02',
+    });
+
+    let ov = computeFinancialOverview(s, '2026-12-08');
+    expect(ov.receivableRemaining).toBe(9000000);
+    const dA = ov.debtsSummary.find((d) => d.person === 'Bạn A');
+    const dB = ov.debtsSummary.find((d) => d.person === 'Bạn B');
+    expect(dA.metrics.paymentStatus).toBe('partial');
+    expect(dA.metrics.settledPercent).toBe(50);
+    expect(dB.metrics.paymentStatus).toBe('unpaid');
+    expect(dB.metrics.settledPercent).toBe(0);
+
+    // Collect 50% of Loan B via percentOfPrincipal
+    s = settleDebtRecord(s, {
+      debtId: dB.id,
+      percentOfPrincipal: 50,
+      walletId: 'w_bank_main',
+      date: '2026-12-08',
+    });
+    ov = computeFinancialOverview(s, '2026-12-08');
+    expect(ov.debtsSummary.find((d) => d.id === dB.id).metrics.settledPercent).toBe(50);
+    expect(ov.receivableRemaining).toBe(6500000);
+    expect(ov.liquidCash).toBe(2500000);
+
+    // Edit & Delete loan cleanly
+    s = upsertDebtRecord(s, { id: dA.id, principal: 10000000, settledAmount: 5000000 });
+    expect(computeFinancialOverview(s, '2026-12-08').receivableRemaining).toBe(7500000);
+    s = deleteDebtRecord(s, dA.id);
+    expect(computeFinancialOverview(s, '2026-12-08').receivableRemaining).toBe(2500000);
+  });
+
+  it('groups the default Donut Ring (assetAllocationSummary) cleanly into Bank, E-Wallet, Cash, Savings, Total Crypto, and Receivables', () => {
+    let s = createInitialState();
+    s = setOpeningBalances(s, {
+      wallets: [
+        { id: 'w_bank_main', balance: 20000000 },
+        { id: 'w_bank_spend', balance: 10000000 },
+        { id: 'w_momo', balance: 5000000 },
+        { id: 'w_cash', balance: 3000000 },
+      ],
+      investments: [{ id: 'inv_momo_flex', principal: 12000000, currentValue: 12000000 }],
+      date: '2026-12-01',
+    });
+    s = setCryptoCoinOpening(s, { symbol: 'USDT', openingQty: 1000, openingAvgCostUsdt: 1 });
+    s = setCryptoCoinOpening(s, { symbol: 'BTC', openingQty: 0.05, openingAvgCostUsdt: 40000 });
+    s = createDebtRecord(s, {
+      type: 'receivable',
+      person: 'Bạn C',
+      amount: 10000000,
+      walletId: 'existing',
+      date: '2026-12-01',
+    });
+
+    const ov = computeFinancialOverview(s, '2026-12-08', {
+      liveCryptoPrices: { BTC: { avgPriceUsdt: 40000 } },
+      liveUsdtVndRate: 26000,
+    });
+
+    const map = new Map(ov.assetAllocationSummary.map((g) => [g.id, g]));
+    expect(map.get('group:bank')?.valueVnd).toBe(30000000); // 20tr + 10tr merged!
+    expect(map.get('group:ewallet')?.valueVnd).toBe(5000000);
+    expect(map.get('group:cash')?.valueVnd).toBe(3000000);
+    expect(map.get('group:savings')?.valueVnd).toBe(12000000);
+    expect(map.get('group:crypto')?.valueVnd).toBe((1000 + 2000) * 26000); // All coins merged into 1 Crypto group!
+    expect(map.get('group:receivable')?.valueVnd).toBe(10000000);
+    expect(map.get('group:receivable')?.targetView).toBe('receivables');
+  });
+});
+
 
 
 

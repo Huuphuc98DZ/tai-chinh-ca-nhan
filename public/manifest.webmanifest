@@ -1,9 +1,9 @@
 {
   "name": "Sổ Tài Chính Cá Nhân",
   "short_name": "Sổ Tài Chính",
-  "version": "5.0.0",
-  "description": "Ứng dụng quản lý dòng tiền, Trợ lý AI đọc ảnh & lệnh, danh mục Crypto giá thực 5 sàn CEX, biểu đồ TradingView, bảng màu RGB và đồng bộ tự động mã hóa AES-256.",
-  "start_url": "./?v=5",
+  "version": "6.0.0",
+  "description": "Ứng dụng quản lý dòng tiền, Trợ lý AI đọc ảnh & lệnh, Công nợ & Dự án chờ thu, Crypto giá thực 5 sàn CEX, biểu đồ TradingView và đồng bộ mã hóa AES-256.",
+  "start_url": "./?v=6",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",

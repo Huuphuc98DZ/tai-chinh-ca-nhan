@@ -1634,11 +1634,11 @@ button {
     bottom: 0;
     z-index: 45;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     align-items: center;
     background: var(--bg-elevated);
     border-top: 2px solid var(--border-strong);
-    padding: 0.32rem 0.25rem calc(0.32rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.3rem 0.15rem calc(0.3rem + env(safe-area-inset-bottom, 0px));
     box-shadow: 0 -4px 16px rgba(20, 14, 10, 0.1);
   }
 
@@ -1648,10 +1648,11 @@ button {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.16rem;
-    padding: 0.32rem 0.15rem;
-    font-size: 0.67rem;
+    gap: 0.15rem;
+    padding: 0.3rem 0.08rem;
+    font-size: 0.61rem;
     font-weight: 600;
+    white-space: nowrap;
     color: var(--text-tertiary);
   }
 
@@ -2050,4 +2051,143 @@ button {
     width: 100%;
     text-align: left;
   }
+
+  .recv-money-strip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.45rem;
+  }
+
+  .recv-status-filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    width: 100%;
+    padding-bottom: 0.2rem;
+  }
+
+  .recv-status-filters .ai-prompt-chip {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
 }
+
+/* =====================================================================
+   Dedicated Công Nợ & Dự Án Tab (Unpaid / Partial / Paid Visual Cards)
+   ===================================================================== */
+.badge-work-done {
+  background: var(--bg-muted);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+}
+
+.recv-hero-bar {
+  width: 100%;
+  max-width: 360px;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 0;
+  overflow: hidden;
+}
+
+.recv-hero-bar-fill {
+  height: 100%;
+  background: #52d6a4;
+  transition: width 0.25s ease;
+}
+
+.recv-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.recv-status-filters {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.recv-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.recv-card {
+  border-left: 4px solid var(--border-strong);
+}
+
+.recv-card.status-unpaid {
+  border-left-color: var(--semantic-out);
+}
+
+.recv-card.status-partial {
+  border-left-color: #d98218;
+}
+
+.recv-card.status-paid {
+  border-left-color: var(--semantic-in);
+}
+
+.recv-money-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.6rem;
+  padding: 0.72rem 0.8rem;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 0.75rem;
+}
+
+.recv-mini-label {
+  font-size: 0.71rem;
+  color: var(--text-tertiary);
+}
+
+.recv-mini-val {
+  font-weight: 700;
+  font-size: 0.9rem;
+  margin-top: 2px;
+}
+
+.recv-dual-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.52rem;
+  margin-bottom: 0.75rem;
+}
+
+.recv-prog-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  margin-bottom: 0.22rem;
+  flex-wrap: wrap;
+}
+
+.recv-payment-track {
+  width: 100%;
+  height: 8px;
+  background: var(--semantic-out-soft);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.recv-payment-fill {
+  height: 100%;
+  background: var(--semantic-in);
+  transition: width 0.25s ease;
+}
+
+.recv-payment-fill.partial {
+  background: linear-gradient(90deg, var(--semantic-in) 0%, #d98218 100%);
+}
+

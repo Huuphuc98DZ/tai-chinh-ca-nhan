@@ -15,6 +15,7 @@ import {
   IconOverview,
   IconPalette,
   IconPlus,
+  IconReceivables,
   IconSettings,
   IconSync,
   IconTheme,
@@ -25,6 +26,7 @@ import LockGate from './components/LockGate.jsx';
 import OpeningBalanceModal from './components/OpeningBalanceModal.jsx';
 import QuickBar from './components/QuickBar.jsx';
 import QuickEntryModal from './components/QuickEntryModal.jsx';
+import ReceivablesProjectsView from './components/ReceivablesProjectsView.jsx';
 import SettingsSyncModal from './components/SettingsSyncModal.jsx';
 import TradingChart from './components/TradingChart.jsx';
 import WalletsCardsView from './components/WalletsCardsView.jsx';
@@ -59,9 +61,11 @@ import {
   addTransaction,
   computeFinancialOverview,
   createDebtRecord,
+  deleteDebtRecord,
   deleteInstallment,
   deleteRecurringBill,
   deleteSideProject,
+  deleteSideProjectPayment,
   deleteTransaction,
   getTodayISO,
   payRecurringBill,
@@ -73,6 +77,7 @@ import {
   shiftCycleDate,
   updateCategoryCap,
   updateInvestmentValuation,
+  upsertDebtRecord,
   upsertInvestmentChannel,
   upsertSideProject,
   upsertWallet,
@@ -93,7 +98,7 @@ import {
 } from './core/storageAndSync.js';
 import { applyCustomThemeToDOM } from './core/themeEngine.js';
 
-const APP_VERSION = '5.0.0';
+const APP_VERSION = '6.0.0';
 
 function createWelcomeChatMessages() {
   return [
@@ -105,7 +110,7 @@ function createWelcomeChatMessages() {
       actions: [],
       quickReplies: [
         'Tìm cây -25tr và xóa nguyên nhân',
-        'Biến động lớn nhất trên biểu đồ',
+        'Công nợ & Dự án chưa thu hiện tại',
         'Tổng tài sản & Crypto hiện tại',
       ],
     },
@@ -115,7 +120,7 @@ function createWelcomeChatMessages() {
 const VIEW_META = {
   dashboard: {
     title: 'Tổng Quan Tài Chính & Cơ Cấu Tài Sản',
-    subtitle: 'Vòng tròn phân bổ tài sản, dòng tiền vào - ra và biểu đồ TradingView tổng thể',
+    subtitle: 'Vòng tròn phân bổ tổng hợp tài sản, dòng tiền vào - ra và biểu đồ TradingView',
   },
   assistant: {
     title: 'Trợ Lý AI Chatbot — Đọc Ảnh, Văn Bản & Lệnh',
@@ -124,6 +129,10 @@ const VIEW_META = {
   crypto: {
     title: 'Danh Mục Crypto — Giá Thực 5 Sàn CEX',
     subtitle: 'Trực quan như Bitget / Binance • Giá TB 5 sàn (USDT & VND) • Quét ảnh chụp lệnh sàn',
+  },
+  receivables: {
+    title: 'Công Nợ & Dự Án Chờ Thu',
+    subtitle: 'Theo dõi trực quan Dự án làm thêm (tiến độ công việc & % đã thanh toán) và Khoản Cho vay / Đi vay',
   },
   charts: {
     title: 'Trung Tâm Biểu Đồ TradingView',
@@ -138,8 +147,8 @@ const VIEW_META = {
     subtitle: 'Quản lý số dư thanh khoản, biểu đồ từng tài khoản, chuyển tiền nội bộ và sao kê thẻ',
   },
   wealth: {
-    title: 'Tiết Kiệm, Dự Án Ngoài & Công Nợ',
-    subtitle: 'Ví linh hoạt MoMo, khai báo số dư có sẵn, tiến độ dự án làm thêm và sổ công nợ',
+    title: 'Tiết Kiệm & Kênh Đầu Tư',
+    subtitle: 'Ví linh hoạt MoMo, quỹ tích lũy VND và khai báo khoản tiết kiệm có sẵn đầu kỳ',
   },
 };
 
@@ -929,6 +938,14 @@ export default function App() {
             </button>
             <button
               type="button"
+              id="nav-receivables"
+              className={`nav-item ${activeView === 'receivables' ? 'active' : ''}`}
+              onClick={() => setActiveView('receivables')}
+            >
+              <IconReceivables /> Công Nợ &amp; Dự Án
+            </button>
+            <button
+              type="button"
               id="nav-charts"
               className={`nav-item ${activeView === 'charts' ? 'active' : ''}`}
               onClick={() => setActiveView('charts')}
@@ -957,7 +974,7 @@ export default function App() {
               className={`nav-item ${activeView === 'wealth' ? 'active' : ''}`}
               onClick={() => setActiveView('wealth')}
             >
-              <IconWealth /> Tiết kiệm, Dự án &amp; Nợ
+              <IconWealth /> Tiết kiệm &amp; Đầu tư
             </button>
           </nav>
         </div>
@@ -1394,6 +1411,38 @@ export default function App() {
           />
         )}
 
+        {activeView === 'receivables' && (
+          <ReceivablesProjectsView
+            state={financeState}
+            overview={overview}
+            masked={masked}
+            onUpsertProject={(prj) =>
+              commitState((s) => upsertSideProject(s, prj))
+            }
+            onDeleteProject={(prjId) =>
+              commitState((s) => deleteSideProject(s, prjId))
+            }
+            onRecordProjectPayment={(payload) =>
+              commitState((s) => recordSideProjectPayment(s, payload))
+            }
+            onDeleteProjectPayment={(projectId, paymentId) =>
+              commitState((s) => deleteSideProjectPayment(s, projectId, paymentId))
+            }
+            onCreateDebt={(payload) =>
+              commitState((s) => createDebtRecord(s, payload))
+            }
+            onUpsertDebt={(payload) =>
+              commitState((s) => upsertDebtRecord(s, payload))
+            }
+            onDeleteDebt={(debtId) =>
+              commitState((s) => deleteDebtRecord(s, debtId))
+            }
+            onSettleDebt={(payload) =>
+              commitState((s) => settleDebtRecord(s, payload))
+            }
+          />
+        )}
+
         {activeView === 'wealth' && (
           <WealthProjectsView
             state={financeState}
@@ -1409,23 +1458,9 @@ export default function App() {
             onUpdateValuation={(payload) =>
               commitState((s) => updateInvestmentValuation(s, payload))
             }
-            onUpsertProject={(prj) =>
-              commitState((s) => upsertSideProject(s, prj))
-            }
-            onDeleteProject={(prjId) =>
-              commitState((s) => deleteSideProject(s, prjId))
-            }
-            onRecordProjectPayment={(payload) =>
-              commitState((s) => recordSideProjectPayment(s, payload))
-            }
-            onCreateDebt={(payload) =>
-              commitState((s) => createDebtRecord(s, payload))
-            }
-            onSettleDebt={(payload) =>
-              commitState((s) => settleDebtRecord(s, payload))
-            }
             onInspectChart={(scope) => setInspectChartScope(scope)}
             onOpenCryptoTab={() => setActiveView('crypto')}
+            onOpenReceivablesTab={() => setActiveView('receivables')}
           />
         )}
       </main>
@@ -1455,7 +1490,7 @@ export default function App() {
         </>
       )}
 
-      {/* Mobile 5-Tab Bottom Navigation Bar with dedicated Crypto Tab */}
+      {/* Mobile 6-Tab Bottom Navigation Bar (Overview, Crypto, Receivables, Cashflow, Wallets, Savings) */}
       <nav className="mobile-bottom-nav" aria-label="Điều hướng di động">
         <button
           type="button"
@@ -1463,7 +1498,7 @@ export default function App() {
           className={`mobile-tab ${activeView === 'dashboard' ? 'active' : ''}`}
           onClick={() => setActiveView('dashboard')}
         >
-          <IconOverview size={19} />
+          <IconOverview size={18} />
           <span>Tổng quan</span>
         </button>
         <button
@@ -1472,8 +1507,17 @@ export default function App() {
           className={`mobile-tab ${activeView === 'crypto' ? 'active' : ''}`}
           onClick={() => setActiveView('crypto')}
         >
-          <IconCrypto size={19} />
+          <IconCrypto size={18} />
           <span>Crypto</span>
+        </button>
+        <button
+          type="button"
+          id="mnav-receivables"
+          className={`mobile-tab ${activeView === 'receivables' ? 'active' : ''}`}
+          onClick={() => setActiveView('receivables')}
+        >
+          <IconReceivables size={18} />
+          <span>Công nợ</span>
         </button>
         <button
           type="button"
@@ -1481,7 +1525,7 @@ export default function App() {
           className={`mobile-tab ${activeView === 'cashflow' ? 'active' : ''}`}
           onClick={() => setActiveView('cashflow')}
         >
-          <IconLedger size={19} />
+          <IconLedger size={18} />
           <span>Thu Chi</span>
         </button>
         <button
@@ -1490,7 +1534,7 @@ export default function App() {
           className={`mobile-tab ${activeView === 'wallets' ? 'active' : ''}`}
           onClick={() => setActiveView('wallets')}
         >
-          <IconWallet size={19} />
+          <IconWallet size={18} />
           <span>Ví &amp; Thẻ</span>
         </button>
         <button
@@ -1499,8 +1543,8 @@ export default function App() {
           className={`mobile-tab ${activeView === 'wealth' ? 'active' : ''}`}
           onClick={() => setActiveView('wealth')}
         >
-          <IconWealth size={19} />
-          <span>Tài sản</span>
+          <IconWealth size={18} />
+          <span>Tiết kiệm</span>
         </button>
       </nav>
 

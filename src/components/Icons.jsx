@@ -198,3 +198,14 @@ export function IconSend({ size = 16 }) {
   );
 }
 
+export function IconReceivables({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="square" strokeLinejoin="miter">
+      <rect x="4" y="3" width="16" height="18" />
+      <path d="M8 8h8M8 12h5M8 16h3" />
+      <path d="M14 15.5l2 2 3.5-3.5" />
+    </svg>
+  );
+}
+
+

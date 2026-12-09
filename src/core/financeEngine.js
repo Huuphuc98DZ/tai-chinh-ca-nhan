@@ -797,12 +797,28 @@ export function computeSideProjectMetrics(project) {
   const netReceivableTarget = Math.max(0, expectedGrossOrNet - estimatedTax);
 
   const payments = project?.payments || [];
-  const receivedAmount = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const paymentsTotal = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const initialPaidAmount = Math.max(0, Math.round(Number(project?.initialPaidAmount) || 0));
+  const receivedAmount = initialPaidAmount + paymentsTotal;
   const remainingAmount = Math.max(0, netReceivableTarget - receivedAmount);
   const receivedPercent =
     netReceivableTarget > 0
-      ? Number(((receivedAmount / netReceivableTarget) * 100).toFixed(1))
+      ? Math.min(100, Number(((receivedAmount / netReceivableTarget) * 100).toFixed(1)))
       : 0;
+
+  let paymentStatus = 'unpaid'; // 'unpaid' | 'partial' | 'paid'
+  if (netReceivableTarget > 0 && remainingAmount === 0) {
+    paymentStatus = 'paid';
+  } else if (receivedAmount > 0) {
+    paymentStatus = 'partial';
+  }
+
+  const defaultWorkPct =
+    project?.status === 'completed' ? 100 : project?.status === 'planned' ? 0 : 50;
+  const workProgress =
+    project?.workProgress !== undefined && project?.workProgress !== null && project?.workProgress !== ''
+      ? Math.max(0, Math.min(100, Math.round(Number(project.workProgress) || 0)))
+      : defaultWorkPct;
 
   return {
     expectedValue: expectedGrossOrNet,
@@ -810,25 +826,62 @@ export function computeSideProjectMetrics(project) {
     taxRate,
     estimatedTax,
     netReceivableTarget,
+    initialPaidAmount,
+    paymentsTotal,
     receivedAmount,
     remainingAmount,
     receivedPercent,
+    paymentStatus,
+    workProgress,
   };
 }
 
 export function upsertSideProject(state, input) {
   const existing = state.sideProjects.find((p) => p.id === input.id);
+  const nextStatus = input.status || existing?.status || 'active'; // 'planned' | 'active' | 'completed'
+  const fallbackWorkPct =
+    nextStatus === 'completed' ? 100 : nextStatus === 'planned' ? 0 : 50;
+  const rawWorkProgress =
+    input.workProgress !== undefined && input.workProgress !== null && input.workProgress !== ''
+      ? Math.max(0, Math.min(100, Math.round(Number(input.workProgress) || 0)))
+      : existing && existing.status === nextStatus && existing.workProgress !== undefined
+      ? existing.workProgress
+      : fallbackWorkPct;
+
+  const expectedValue = Math.max(0, Math.round(Number(input.expectedValue) || 0));
+  const taxMode = input.taxMode === 'corporate_tax' ? 'corporate_tax' : 'personal_net';
+  const taxRate =
+    taxMode === 'corporate_tax'
+      ? Math.max(0, Math.min(100, Number(input.taxRate) || 10))
+      : 0;
+  const netTarget =
+    taxMode === 'corporate_tax'
+      ? Math.max(0, expectedValue - Math.round(expectedValue * (taxRate / 100)))
+      : expectedValue;
+
+  let initialPaidAmount = existing?.initialPaidAmount || 0;
+  if (input.initialPaidAmount !== undefined && input.initialPaidAmount !== null && input.initialPaidAmount !== '') {
+    initialPaidAmount = Math.max(0, Math.min(netTarget || Number.MAX_SAFE_INTEGER, Math.round(Number(input.initialPaidAmount) || 0)));
+  } else if (
+    input.initialPaidPercent !== undefined &&
+    input.initialPaidPercent !== null &&
+    input.initialPaidPercent !== '' &&
+    netTarget > 0
+  ) {
+    const pct = Math.max(0, Math.min(100, Number(input.initialPaidPercent) || 0));
+    initialPaidAmount = Math.round(netTarget * (pct / 100));
+  }
+
   const project = {
     id: existing?.id || makeId('prj'),
     name: String(input.name || 'Dự án mới').trim(),
     client: String(input.client || '').trim(),
-    status: input.status || existing?.status || 'active', // 'planned' | 'active' | 'completed'
-    expectedValue: Math.max(0, Math.round(Number(input.expectedValue) || 0)),
-    taxMode: input.taxMode === 'corporate_tax' ? 'corporate_tax' : 'personal_net',
-    taxRate:
-      input.taxMode === 'corporate_tax'
-        ? Math.max(0, Math.min(100, Number(input.taxRate) || 10))
-        : 0,
+    status: nextStatus,
+    workProgress: rawWorkProgress,
+    expectedValue,
+    taxMode,
+    taxRate,
+    initialPaidAmount,
     startDate: input.startDate || existing?.startDate || getTodayISO(),
     note: String(input.note ?? existing?.note ?? '').trim(),
     payments: existing?.payments || [],
@@ -848,7 +901,10 @@ export function deleteSideProject(state, projectId) {
   });
 }
 
-export function recordSideProjectPayment(state, { projectId, amount, percentOfNet, walletId, date, note }) {
+export function recordSideProjectPayment(
+  state,
+  { projectId, amount, percentOfNet, walletId, date, note, skipWalletInflow = false }
+) {
   const project = state.sideProjects.find((p) => p.id === projectId);
   if (!project) throw new Error('PROJECT_NOT_FOUND');
 
@@ -867,46 +923,107 @@ export function recordSideProjectPayment(state, { projectId, amount, percentOfNe
       : 0;
 
   const payDate = date || getTodayISO();
-  const txId = makeId('tx');
+  const isHistoricalOnly = Boolean(skipWalletInflow || !walletId || walletId === 'existing');
+  const txId = isHistoricalOnly ? '' : makeId('tx');
   const paymentEntry = {
     id: makeId('pmt'),
     txId,
     amount: resolvedAmount,
     percentOfNet: computedPct,
     date: payDate,
-    walletId,
-    note: String(note || `Thu đợt thanh toán (${computedPct}%)`).trim(),
+    walletId: isHistoricalOnly ? 'existing' : walletId,
+    note: String(
+      note ||
+        (isHistoricalOnly
+          ? `Đã thanh toán trước (${computedPct}%)`
+          : `Thu đợt thanh toán (${computedPct}%)`)
+    ).trim(),
   };
 
-  const afterTx = addTransaction(state, {
-    id: txId,
-    kind: 'income',
-    amount: resolvedAmount,
-    walletId,
-    categoryId: 'cat_side_project',
-    date: payDate,
-    linkedEntityId: projectId,
-    note: `[Dự án: ${project.name}] ${paymentEntry.note}`,
-  });
+  let afterTx = state;
+  if (!isHistoricalOnly) {
+    afterTx = addTransaction(state, {
+      id: txId,
+      kind: 'income',
+      amount: resolvedAmount,
+      walletId,
+      categoryId: 'cat_side_project',
+      date: payDate,
+      linkedEntityId: projectId,
+      note: `[Dự án: ${project.name}] ${paymentEntry.note}`,
+    });
+  }
 
   return touchState({
     ...afterTx,
     sideProjects: afterTx.sideProjects.map((p) => {
       if (p.id !== projectId) return p;
       const nextPayments = [paymentEntry, ...(p.payments || [])];
-      const updatedMetrics = computeSideProjectMetrics({ ...p, payments: nextPayments });
       return {
         ...p,
-        status: updatedMetrics.remainingAmount === 0 && updatedMetrics.netReceivableTarget > 0 ? 'completed' : p.status,
         payments: nextPayments,
       };
     }),
   });
 }
 
-export function createDebtRecord(state, { type, person, title, amount, walletId, date, dueDate, note }) {
+export function deleteSideProjectPayment(state, projectId, paymentId) {
+  const project = (state.sideProjects || []).find((p) => p.id === projectId);
+  if (!project) return state;
+  const pmt = (project.payments || []).find((x) => x.id === paymentId);
+  if (!pmt) return state;
+
+  let next = state;
+  if (pmt.txId && (next.transactions || []).some((t) => t.id === pmt.txId)) {
+    next = deleteTransaction(next, pmt.txId);
+  }
+
+  return touchState({
+    ...next,
+    sideProjects: next.sideProjects.map((p) =>
+      p.id === projectId
+        ? { ...p, payments: (p.payments || []).filter((x) => x.id !== paymentId) }
+        : p
+    ),
+  });
+}
+
+export function computeDebtMetrics(debt) {
+  const principal = Math.max(0, Math.round(Number(debt?.principal) || 0));
+  const settledAmount = Math.max(0, Math.min(principal, Math.round(Number(debt?.settledAmount) || 0)));
+  const remainingAmount = Math.max(0, principal - settledAmount);
+  const settledPercent =
+    principal > 0
+      ? Math.min(100, Number(((settledAmount / principal) * 100).toFixed(1)))
+      : 0;
+
+  let paymentStatus = 'unpaid'; // 'unpaid' | 'partial' | 'paid'
+  if (principal > 0 && remainingAmount === 0) {
+    paymentStatus = 'paid';
+  } else if (settledAmount > 0) {
+    paymentStatus = 'partial';
+  }
+
+  return {
+    principal,
+    settledAmount,
+    remainingAmount,
+    settledPercent,
+    paymentStatus,
+  };
+}
+
+export function createDebtRecord(
+  state,
+  { type, person, title, amount, initialSettledAmount = 0, walletId, date, dueDate, note }
+) {
   const cleanAmount = Math.round(Number(amount) || 0);
   if (cleanAmount <= 0) throw new Error('INVALID_DEBT_AMOUNT');
+
+  const cleanInitialSettled = Math.max(
+    0,
+    Math.min(cleanAmount, Math.round(Number(initialSettledAmount) || 0))
+  );
 
   const debtId = makeId('dbt');
   const txDate = date || getTodayISO();
@@ -935,12 +1052,24 @@ export function createDebtRecord(state, { type, person, title, amount, walletId,
     person: String(person || 'Đối tác / Bạn bè').trim(),
     title: String(title || '').trim(),
     principal: cleanAmount,
-    settledAmount: 0,
+    settledAmount: cleanInitialSettled,
     date: txDate,
     dueDate: dueDate || '',
     note: String(note || '').trim(),
     initialTxId,
-    history: [],
+    history:
+      cleanInitialSettled > 0
+        ? [
+            {
+              id: makeId('dbh'),
+              txId: '',
+              amount: cleanInitialSettled,
+              date: txDate,
+              walletId: 'existing',
+              note: 'Đã thu / trả 1 phần từ trước',
+            },
+          ]
+        : [],
   };
 
   return touchState({
@@ -949,28 +1078,78 @@ export function createDebtRecord(state, { type, person, title, amount, walletId,
   });
 }
 
-export function settleDebtRecord(state, { debtId, amount, walletId, date, note }) {
+export function upsertDebtRecord(state, input) {
+  const existing = (state.debts || []).find((d) => d.id === input.id);
+  if (!existing) {
+    return createDebtRecord(state, input);
+  }
+  const nextPrincipal = Math.max(1, Math.round(Number(input.principal ?? input.amount ?? existing.principal) || 0));
+  const nextSettled =
+    input.settledAmount !== undefined && input.settledAmount !== null && input.settledAmount !== ''
+      ? Math.max(0, Math.min(nextPrincipal, Math.round(Number(input.settledAmount) || 0)))
+      : Math.min(nextPrincipal, Number(existing.settledAmount) || 0);
+
+  return touchState({
+    ...state,
+    debts: state.debts.map((d) =>
+      d.id === existing.id
+        ? {
+            ...d,
+            type: input.type === 'payable' ? 'payable' : input.type === 'receivable' ? 'receivable' : d.type,
+            person: String(input.person ?? d.person).trim() || d.person,
+            title: String(input.title ?? d.title).trim(),
+            principal: nextPrincipal,
+            settledAmount: nextSettled,
+            dueDate: input.dueDate ?? d.dueDate ?? '',
+            note: String(input.note ?? d.note ?? '').trim(),
+          }
+        : d
+    ),
+  });
+}
+
+export function deleteDebtRecord(state, debtId) {
+  return touchState({
+    ...state,
+    debts: (state.debts || []).filter((d) => d.id !== debtId),
+  });
+}
+
+export function settleDebtRecord(
+  state,
+  { debtId, amount, percentOfPrincipal, walletId, date, note }
+) {
   const debt = (state.debts || []).find((d) => d.id === debtId);
   if (!debt) throw new Error('DEBT_NOT_FOUND');
 
-  const remaining = Math.max(0, (Number(debt.principal) || 0) - (Number(debt.settledAmount) || 0));
-  const cleanAmount = Math.min(remaining, Math.round(Number(amount) || 0));
+  const principal = Math.max(0, Number(debt.principal) || 0);
+  const remaining = Math.max(0, principal - (Number(debt.settledAmount) || 0));
+  let requested = Math.round(Number(amount) || 0);
+  if (requested <= 0 && Number(percentOfPrincipal) > 0 && principal > 0) {
+    requested = Math.round(principal * (Number(percentOfPrincipal) / 100));
+  }
+  const cleanAmount = Math.min(remaining, requested);
   if (cleanAmount <= 0) throw new Error('INVALID_SETTLE_AMOUNT');
 
-  const txId = makeId('tx');
+  const isHistoricalOnly = !walletId || walletId === 'existing';
+  const txId = isHistoricalOnly ? '' : makeId('tx');
   const txDate = date || getTodayISO();
-  const afterTx = addTransaction(state, {
-    id: txId,
-    kind: debt.type === 'receivable' ? 'debt_in' : 'debt_out',
-    amount: cleanAmount,
-    walletId,
-    date: txDate,
-    linkedEntityId: debtId,
-    note:
-      debt.type === 'receivable'
-        ? `[Thu hồi nợ] ${debt.person}${debt.title ? ` (${debt.title})` : ''}`
-        : `[Trả nợ] ${debt.person}${debt.title ? ` (${debt.title})` : ''}`,
-  });
+
+  let afterTx = state;
+  if (!isHistoricalOnly) {
+    afterTx = addTransaction(state, {
+      id: txId,
+      kind: debt.type === 'receivable' ? 'debt_in' : 'debt_out',
+      amount: cleanAmount,
+      walletId,
+      date: txDate,
+      linkedEntityId: debtId,
+      note:
+        debt.type === 'receivable'
+          ? `[Thu hồi nợ] ${debt.person}${debt.title ? ` (${debt.title})` : ''}`
+          : `[Trả nợ] ${debt.person}${debt.title ? ` (${debt.title})` : ''}`,
+    });
+  }
 
   return touchState({
     ...afterTx,
@@ -985,8 +1164,10 @@ export function settleDebtRecord(state, { debtId, amount, walletId, date, note }
                 txId,
                 amount: cleanAmount,
                 date: txDate,
-                walletId,
-                note: String(note || '').trim(),
+                walletId: isHistoricalOnly ? 'existing' : walletId,
+                note: String(
+                  note || (isHistoricalOnly ? 'Đã thu / trả trước đó (không đổi ví)' : '')
+                ).trim(),
               },
               ...(d.history || []),
             ],
@@ -1118,7 +1299,7 @@ export function computeFinancialOverview(
       group: 'receivable',
       color: '#5B7FA6',
       valueVnd: receivableRemaining,
-      targetView: 'wealth',
+      targetView: 'receivables',
     });
   }
 
@@ -1128,6 +1309,110 @@ export function computeFinancialOverview(
     .map((item) => ({
       ...item,
       percent: sliceTotal > 0 ? Number(((item.valueVnd / sliceTotal) * 100).toFixed(1)) : 0,
+    }));
+
+  // Aggregated Asset Allocation Summary for the primary Donut Ring (Bank, E-Wallet, Cash, Savings, Total Crypto, Receivables)
+  const bankWallets = liquidWallets.filter((w) => w.type === 'bank' && (Number(w.balance) || 0) > 0);
+  const bankTotal = bankWallets.reduce((s, w) => s + (Number(w.balance) || 0), 0);
+
+  const ewalletList = liquidWallets.filter((w) => w.type === 'ewallet' && (Number(w.balance) || 0) > 0);
+  const ewalletTotal = ewalletList.reduce((s, w) => s + (Number(w.balance) || 0), 0);
+
+  const cashWallets = liquidWallets.filter((w) => w.type === 'cash' && (Number(w.balance) || 0) > 0);
+  const cashTotal = cashWallets.reduce((s, w) => s + (Number(w.balance) || 0), 0);
+
+  const savingsChannels = countedInvestments.filter(
+    (inv) => inv.channelType !== 'crypto' && (Number(inv.currentValue) || 0) > 0
+  );
+  const savingsTotal = savingsChannels.reduce((s, inv) => s + (Number(inv.currentValue) || 0), 0);
+
+  const legacyCryptoVal = cryptoMetrics.hasHoldings
+    ? 0
+    : countedInvestments
+        .filter((inv) => inv.channelType === 'crypto')
+        .reduce((s, inv) => s + Math.max(0, Number(inv.currentValue) || 0), 0);
+  const totalCryptoGroupVnd = (cryptoMetrics.hasHoldings ? cryptoMetrics.totalValueVnd : 0) + legacyCryptoVal;
+  const heldCoinSymbols = cryptoMetrics.hasHoldings
+    ? cryptoMetrics.coins.filter((c) => c.valueVnd > 0).map((c) => c.symbol)
+    : [];
+
+  const rawSummaryGroups = [];
+  if (bankTotal > 0) {
+    rawSummaryGroups.push({
+      id: 'group:bank',
+      label: 'Tổng Tiền Ngân hàng',
+      sublabel: `${bankWallets.length} tài khoản • ${bankWallets.map((w) => w.name).slice(0, 2).join(', ')}`,
+      group: 'bank',
+      color: '#C84628',
+      valueVnd: bankTotal,
+      targetView: 'wallets',
+    });
+  }
+  if (ewalletTotal > 0) {
+    rawSummaryGroups.push({
+      id: 'group:ewallet',
+      label: 'Tổng Tiền Ví điện tử',
+      sublabel: ewalletList.map((w) => w.name).join(', '),
+      group: 'ewallet',
+      color: '#C75769',
+      valueVnd: ewalletTotal,
+      targetView: 'wallets',
+    });
+  }
+  if (cashTotal > 0) {
+    rawSummaryGroups.push({
+      id: 'group:cash',
+      label: 'Tổng Tiền mặt',
+      sublabel: 'Tiền mặt thanh khoản sẵn có',
+      group: 'cash',
+      color: '#8B6B4F',
+      valueVnd: cashTotal,
+      targetView: 'wallets',
+    });
+  }
+  if (savingsTotal > 0) {
+    rawSummaryGroups.push({
+      id: 'group:savings',
+      label: 'Tổng Tiết kiệm & Tích lũy',
+      sublabel: `${savingsChannels.length} quỹ • ${savingsChannels.map((i) => i.name).slice(0, 2).join(', ')}`,
+      group: 'savings',
+      color: '#268E6C',
+      valueVnd: savingsTotal,
+      targetView: 'wealth',
+    });
+  }
+  if (totalCryptoGroupVnd > 0) {
+    rawSummaryGroups.push({
+      id: 'group:crypto',
+      label: 'Tổng Tài sản Crypto',
+      sublabel: cryptoMetrics.hasHoldings
+        ? `≈ ${cryptoMetrics.totalValueUsdt.toLocaleString('en-US', { maximumFractionDigits: 2 })} USDT • ${heldCoinSymbols.slice(0, 4).join(', ')}`
+        : 'Danh mục tài sản Crypto',
+      group: 'crypto',
+      color: '#F7931A',
+      valueVnd: totalCryptoGroupVnd,
+      targetView: 'crypto',
+    });
+  }
+  if (receivableRemaining > 0) {
+    rawSummaryGroups.push({
+      id: 'group:receivable',
+      label: 'Tổng Phải thu Công nợ',
+      sublabel: 'Các khoản cho vay đang chờ thu hồi',
+      group: 'receivable',
+      color: '#5B7FA6',
+      valueVnd: receivableRemaining,
+      targetView: 'receivables',
+    });
+  }
+
+  const summarySliceTotal = rawSummaryGroups.reduce((s, x) => s + x.valueVnd, 0);
+  const assetAllocationSummary = rawSummaryGroups
+    .sort((a, b) => b.valueVnd - a.valueVnd)
+    .map((item) => ({
+      ...item,
+      percent:
+        summarySliceTotal > 0 ? Number(((item.valueVnd / summarySliceTotal) * 100).toFixed(1)) : 0,
     }));
 
   // Filter transactions in active cycle window
@@ -1223,9 +1508,42 @@ export function computeFinancialOverview(
     metrics: computeSideProjectMetrics(p),
   }));
 
+  // Count ALL unpaid / partially paid projects regardless of work completion status!
   const sideProjectsReceivableTotal = sideProjectsSummary
-    .filter((p) => p.status !== 'completed')
+    .filter((p) => p.metrics.remainingAmount > 0)
     .reduce((s, p) => s + p.metrics.remainingAmount, 0);
+
+  const sideProjectsTotalTarget = sideProjectsSummary.reduce(
+    (s, p) => s + p.metrics.netReceivableTarget,
+    0
+  );
+  const sideProjectsTotalReceived = sideProjectsSummary.reduce(
+    (s, p) => s + p.metrics.receivedAmount,
+    0
+  );
+
+  const debtsSummary = debts.map((d) => ({
+    ...d,
+    metrics: computeDebtMetrics(d),
+  }));
+
+  const receivableTotalPrincipal = debtsSummary
+    .filter((d) => d.type === 'receivable')
+    .reduce((s, d) => s + d.metrics.principal, 0);
+  const receivableTotalSettled = debtsSummary
+    .filter((d) => d.type === 'receivable')
+    .reduce((s, d) => s + d.metrics.settledAmount, 0);
+
+  const totalPendingReceivables = receivableRemaining + sideProjectsReceivableTotal;
+  const totalReceivableScopeTarget = sideProjectsTotalTarget + receivableTotalPrincipal;
+  const totalReceivableScopeCollected = sideProjectsTotalReceived + receivableTotalSettled;
+  const receivablesCollectionPercent =
+    totalReceivableScopeTarget > 0
+      ? Math.min(
+          100,
+          Number(((totalReceivableScopeCollected / totalReceivableScopeTarget) * 100).toFixed(1))
+        )
+      : 0;
 
   return {
     window: windowObj,
@@ -1234,6 +1552,7 @@ export function computeFinancialOverview(
     totalCreditLimit,
     cryptoMetrics,
     assetAllocation,
+    assetAllocationSummary,
     investmentsSummary,
     investmentNetPrincipal,
     investmentTotalValue,
@@ -1256,5 +1575,14 @@ export function computeFinancialOverview(
     dueInstallments,
     sideProjectsSummary,
     sideProjectsReceivableTotal,
+    sideProjectsTotalTarget,
+    sideProjectsTotalReceived,
+    debtsSummary,
+    receivableTotalPrincipal,
+    receivableTotalSettled,
+    totalPendingReceivables,
+    totalReceivableScopeTarget,
+    totalReceivableScopeCollected,
+    receivablesCollectionPercent,
   };
 }
