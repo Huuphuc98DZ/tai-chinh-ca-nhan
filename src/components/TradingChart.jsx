@@ -19,6 +19,7 @@ export default function TradingChart({
   onScopeChange,
   showScopePills = true,
   marketCtx,
+  onAskAiInspect,
   onClose,
 }) {
   const [internalScope, setInternalScope] = useState(initialScope);
@@ -244,6 +245,29 @@ export default function TradingChart({
           >
             MA5
           </button>
+
+          {onAskAiInspect && (
+            <button
+              type="button"
+              id="chart-ask-ai-btn"
+              className="btn btn-secondary btn-sm"
+              title="Hỏi Trợ lý AI tìm nguyên nhân gây nến tăng/giảm đột biến & xóa nếu sai"
+              onClick={() => {
+                const target =
+                  inspectedCandle && inspectedCandle.change !== 0
+                    ? inspectedCandle
+                    : [...candles].sort((a, b) => Math.abs(b.change) - Math.abs(a.change))[0];
+                if (target && target.change !== 0) {
+                  const amtStr = formatVND(target.change, { showSign: true });
+                  onAskAiInspect(`Tìm nguyên nhân cây ${amtStr} và cho phép xóa nếu nhầm`);
+                } else {
+                  onAskAiInspect('Tìm biến động lớn nhất trên biểu đồ');
+                }
+              }}
+            >
+              Soi nến AI
+            </button>
+          )}
 
           {onClose && (
             <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>

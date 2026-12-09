@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import {
+  executeAssistantAction,
+  parseFinancialImageText,
+  runLocalAssistant,
+} from '../assistantEngine.js';
 import { deriveCloudAddresses, normalizeVaultId } from '../autoCloudSync.js';
-import { buildTradingSeries, getTrackableScopes } from '../chartEngine.js';
+import { buildTradingSeries, getTrackableScopes, inspectChartEvents } from '../chartEngine.js';
 import {
   addCryptoCoin,
   buildCryptoPortfolioHistory,
@@ -24,7 +29,9 @@ import {
   addTransaction,
   computeFinancialOverview,
   createDebtRecord,
+  deleteInvestmentHistoryEntry,
   deleteTransaction,
+  deleteWalletHistoryEntry,
   getCycleWindow,
   payRecurringBill,
   recordInstallmentMonth,
@@ -33,6 +40,7 @@ import {
   setOpeningBalances,
   settleDebtRecord,
   updateInvestmentValuation,
+  updateTransaction,
   upsertSideProject,
   upsertWallet,
 } from '../financeEngine.js';
@@ -632,5 +640,237 @@ describe('cryptoEngine 5-CEX Portfolio, Past Trade History & Donut Allocation', 
     expect(p2.time).toBe('09:15');
   });
 });
+
+describe('assistantEngine AI Chatbot (Image OCR, Natural Commands & Forensic -25tr Deletion)', () => {
+  it('classifies Vietcombank & MoMo screenshot OCR text accurately while ignoring Balance lines', () => {
+    const s = createInitialState();
+
+    // 1. Vietcombank outflow screenshot with distracting "Số dư khả dụng" line
+    const vcbScreenshotText = `
+      VCB Digibank
+      Chuyển tiền thành công
+      Số tiền: -485,000 VND
+      Số dư khả dụng: 42,515,000 VND
+      Nội dung: Thanh toan Highlands Coffee giao luu
+      Thời gian: 07/12/2026 15:30
+    `;
+    const res1 = parseFinancialImageText(vcbScreenshotText, s);
+    expect(res1.documentType).toBe('bank_or_receipt');
+    expect(res1.actions.length).toBe(1);
+    expect(res1.actions[0].type).toBe('add_transaction');
+    expect(res1.actions[0].payload.kind).toBe('expense');
+    expect(res1.actions[0].payload.amount).toBe(485000);
+    expect(res1.actions[0].payload.walletId).toBe('w_bank_main');
+    expect(res1.actions[0].payload.categoryId).toBe('cat_coffee');
+    expect(res1.actions[0].payload.date).toBe('2026-12-07');
+
+    // 2. MoMo inflow screenshot
+    const momoInflowText = `
+      Ví MoMo
+      Nhận tiền thành công
+      +2,500,000đ
+      Lời nhắn: Hoan tien dat ve
+      08/12/2026 10:12
+    `;
+    const res2 = parseFinancialImageText(momoInflowText, s);
+    expect(res2.actions[0].payload.kind).toBe('income');
+    expect(res2.actions[0].payload.amount).toBe(2500000);
+    expect(res2.actions[0].payload.walletId).toBe('w_momo');
+  });
+
+  it('classifies Crypto exchange screenshots and natural buy/sell commands & executes cleanly', () => {
+    let s = createInitialState();
+    const marketCtx = {
+      liveCryptoPrices: { BTC: { avgPriceUsdt: 48000 } },
+      liveUsdtVndRate: 26000,
+    };
+
+    const resImg = parseFinancialImageText(
+      `Bitget Spot\nBTC/USDT\nLimit Buy\nAvg. Price 47,500 USDT\nFilled 0.04 BTC\n2026-12-04 11:00`,
+      s,
+      marketCtx
+    );
+    expect(resImg.documentType).toBe('crypto_order');
+    expect(resImg.actions[0].type).toBe('add_crypto_trade');
+    expect(resImg.actions[0].payload.symbol).toBe('BTC');
+    expect(resImg.actions[0].payload.quantity).toBeCloseTo(0.04, 4);
+
+    // Natural text command
+    const ov = computeFinancialOverview(s, '2026-12-08', marketCtx);
+    const resCmd = runLocalAssistant({
+      text: 'mua 0.05 btc giá 48000 trên binance ngày 05/12',
+      state: s,
+      overview: ov,
+      marketCtx,
+    });
+    expect(resCmd.actions.length).toBe(1);
+    expect(resCmd.actions[0].type).toBe('add_crypto_trade');
+    expect(resCmd.actions[0].payload.exchange).toBe('Binance');
+    expect(resCmd.actions[0].payload.quantity).toBeCloseTo(0.05, 4);
+
+    // Execute via dispatcher and verify portfolio updated
+    s = executeAssistantAction(s, resCmd.actions[0]);
+    const cm = computeCryptoPortfolioMetrics(s.cryptoPortfolio, marketCtx.liveCryptoPrices, 26000);
+    expect(cm.coins.find((c) => c.symbol === 'BTC')?.quantity).toBeCloseTo(0.05, 4);
+  });
+
+  it('forensically locates and deletes a past -25tr candle caused by EITHER a transaction OR a hidden wallet balance adjustment', () => {
+    // Scenario A: -25tr expense transaction in the past
+    let s = createInitialState();
+    s = setOpeningBalances(s, {
+      wallets: [{ id: 'w_bank_main', balance: 80000000 }],
+      date: '2026-12-01',
+    });
+    s = addTransaction(s, {
+      kind: 'expense',
+      amount: 25000000,
+      walletId: 'w_bank_main',
+      categoryId: 'cat_shopping',
+      date: '2026-12-05',
+      note: 'Nhập nhầm khoản 25tr',
+    });
+
+    const ovA = computeFinancialOverview(s, '2026-12-08');
+    expect(ovA.netWorth).toBe(55000000);
+
+    const diagA = runLocalAssistant({
+      text: 'hiện tại đang tự nhiên có 1 cây -25tr, tìm rồi xóa lý do sinh ra thông tin -25tr',
+      state: s,
+      overview: ovA,
+    });
+    expect(diagA.actions.length).toBeGreaterThanOrEqual(1);
+    expect(diagA.actions[0].type).toBe('delete_transaction');
+    expect(diagA.actions[0].payload.amount).toBe(25000000);
+
+    // Execute deletion -> Net worth and chart immediately recover to 80tr with 0 period delta!
+    s = executeAssistantAction(s, diagA.actions[0]);
+    expect(computeFinancialOverview(s, '2026-12-08').netWorth).toBe(80000000);
+    expect(buildTradingSeries(s, 'all_networth', '1D').periodDelta).toBe(0);
+
+    // Scenario B: Hidden -25tr direct wallet adjustment (NOT in transactions!)
+    s = upsertWallet(s, {
+      ...s.wallets[0],
+      balance: 55000000,
+      isOpening: false,
+      date: '2026-12-06',
+    });
+    expect(s.transactions.length).toBe(0);
+    expect(buildTradingSeries(s, 'all_networth', '1D').periodDelta).toBe(-25000000);
+
+    const diagB = runLocalAssistant({
+      text: 'tìm nguyên nhân cây -25tr và xóa giúp t',
+      state: s,
+      overview: computeFinancialOverview(s, '2026-12-08'),
+    });
+    expect(diagB.actions[0].type).toBe('delete_wallet_history');
+    expect(diagB.actions[0].altAction).toBeTruthy();
+
+    // Execute delete_wallet_history with revertBalance=true -> restores 80tr & removes -25tr candle!
+    s = executeAssistantAction(s, diagB.actions[0], { revertBalance: true });
+    expect(computeFinancialOverview(s, '2026-12-08').netWorth).toBe(80000000);
+    expect(buildTradingSeries(s, 'all_networth', '1D').periodDelta).toBe(0);
+  });
+
+  it('detects multi-transaction same-day clusters summing to -25tr and supports updateTransaction & investment history cleanup', () => {
+    let s = createInitialState();
+    s = setOpeningBalances(s, {
+      wallets: [{ id: 'w_bank_main', balance: 60000000 }],
+      investments: [{ id: 'inv_momo_flex', principal: 30000000, currentValue: 30000000 }],
+      date: '2026-12-01',
+    });
+    // Two separate expenses on 2026-12-04 adding up to -25tr
+    s = addTransaction(s, {
+      kind: 'expense',
+      amount: 15000000,
+      walletId: 'w_bank_main',
+      categoryId: 'cat_shopping',
+      date: '2026-12-04',
+      note: 'Mua thiết bị đợt 1',
+    });
+    s = addTransaction(s, {
+      kind: 'expense',
+      amount: 10000000,
+      walletId: 'w_bank_main',
+      categoryId: 'cat_shopping',
+      date: '2026-12-04',
+      note: 'Mua thiết bị đợt 2',
+    });
+
+    const diagCluster = runLocalAssistant({
+      text: 'tìm cây -25tr',
+      state: s,
+      overview: computeFinancialOverview(s, '2026-12-08'),
+    });
+    expect(diagCluster.actions.length).toBe(2);
+    expect(diagCluster.actions.every((a) => a.type === 'delete_transaction')).toBe(true);
+
+    // Test updateTransaction cleanly updates balance & ledger
+    const firstTxId = s.transactions[0].id;
+    s = updateTransaction(s, firstTxId, { amount: 5000000 });
+    expect(computeFinancialOverview(s, '2026-12-08').liquidCash).toBe(40000000);
+
+    // Test investment valuation jump inspection & deletion
+    s = updateInvestmentValuation(s, {
+      investmentId: 'inv_momo_flex',
+      currentValue: 20000000,
+      date: '2026-12-07',
+      note: 'Nhập nhầm định giá',
+    });
+    const inspected = inspectChartEvents(s, 'all_networth');
+    const valEv = inspected.events.find((e) => e.eventType === 'investment_valuation');
+    expect(valEv).toBeTruthy();
+    expect(valEv.deltaVnd).toBe(-10000000);
+
+    s = deleteInvestmentHistoryEntry(s, 'inv_momo_flex', valEv.id, { revertValue: true });
+    expect(s.investments.find((i) => i.id === 'inv_momo_flex')?.currentValue).toBe(30000000);
+    // Sanity check direct helper on non-existent entry returns state safely
+    expect(deleteWalletHistoryEntry(s, 'missing', 'missing')).toBe(s);
+  });
+
+  it('handles natural Vietnamese expense, internal transfer, and live financial Q&A commands', () => {
+    let s = createInitialState();
+    s = setOpeningBalances(s, {
+      wallets: [
+        { id: 'w_bank_main', balance: 30000000 },
+        { id: 'w_momo', balance: 2000000 },
+      ],
+      date: '2026-12-01',
+    });
+
+    // 1. Natural expense command
+    const resExp = runLocalAssistant({
+      text: 'vừa ăn trưa 65k bằng momo',
+      state: s,
+      overview: computeFinancialOverview(s, '2026-12-08'),
+    });
+    expect(resExp.actions[0].type).toBe('add_transaction');
+    expect(resExp.actions[0].payload.amount).toBe(65000);
+    expect(resExp.actions[0].payload.walletId).toBe('w_momo');
+    s = executeAssistantAction(s, resExp.actions[0]);
+    expect(s.wallets.find((w) => w.id === 'w_momo')?.balance).toBe(1935000);
+
+    // 2. Internal transfer command
+    const resTrf = runLocalAssistant({
+      text: 'chuyển 3tr từ vcb sang momo',
+      state: s,
+      overview: computeFinancialOverview(s, '2026-12-08'),
+    });
+    expect(resTrf.actions[0].payload.kind).toBe('transfer');
+    expect(resTrf.actions[0].payload.walletId).toBe('w_bank_main');
+    expect(resTrf.actions[0].payload.toWalletId).toBe('w_momo');
+    s = executeAssistantAction(s, resTrf.actions[0]);
+    expect(s.wallets.find((w) => w.id === 'w_bank_main')?.balance).toBe(27000000);
+    expect(s.wallets.find((w) => w.id === 'w_momo')?.balance).toBe(4935000);
+
+    // 3. Financial Q&A
+    const resQa = runLocalAssistant({
+      text: 'tổng tài sản hiện tại bao nhiêu',
+      state: s,
+      overview: computeFinancialOverview(s, '2026-12-08'),
+    });
+    expect(resQa.reply).toContain('31.935.000');
+  });
+});
+
 
 

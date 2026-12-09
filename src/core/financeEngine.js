@@ -315,6 +315,98 @@ export function deleteTransaction(state, txId) {
   });
 }
 
+export function updateTransaction(state, txId, patch = {}) {
+  const existing = (state.transactions || []).find((t) => t.id === txId);
+  if (!existing) return state;
+
+  const afterRemove = deleteTransaction(state, txId);
+  const mergedInput = {
+    ...existing,
+    ...patch,
+    id: existing.id,
+  };
+  const afterReAdd = addTransaction(afterRemove, mergedInput);
+  return {
+    ...afterReAdd,
+    transactions: afterReAdd.transactions.map((t) =>
+      t.id === existing.id ? { ...t, createdAt: existing.createdAt || t.createdAt } : t
+    ),
+  };
+}
+
+export function deleteWalletHistoryEntry(
+  state,
+  walletId,
+  historyId,
+  { revertBalance = false } = {}
+) {
+  const targetWallet = (state.wallets || []).find((w) => w.id === walletId);
+  if (!targetWallet) return state;
+  const entry = (targetWallet.history || []).find((h) => h.id === historyId);
+  if (!entry) return state;
+
+  const delta = Number(entry.delta) || 0;
+  const nextWallets = state.wallets.map((w) => {
+    if (w.id !== walletId) return w;
+    const filteredHistory = (w.history || []).filter((h) => h.id !== historyId);
+    if (!revertBalance) {
+      return { ...w, history: filteredHistory };
+    }
+    if (w.type === 'credit') {
+      return {
+        ...w,
+        currentDebt: Math.max(0, (Number(w.currentDebt) || 0) - delta),
+        history: filteredHistory,
+      };
+    }
+    return {
+      ...w,
+      balance: (Number(w.balance) || 0) - delta,
+      history: filteredHistory,
+    };
+  });
+
+  return touchState({
+    ...state,
+    wallets: nextWallets,
+  });
+}
+
+export function deleteInvestmentHistoryEntry(
+  state,
+  investmentId,
+  historyId,
+  { revertValue = false } = {}
+) {
+  const targetInv = (state.investments || []).find((inv) => inv.id === investmentId);
+  if (!targetInv) return state;
+  const entry = (targetInv.history || []).find((h) => h.id === historyId);
+  if (!entry) return state;
+
+  const nextInvestments = state.investments.map((inv) => {
+    if (inv.id !== investmentId) return inv;
+    const filteredHistory = (inv.history || []).filter((h) => h.id !== historyId);
+    if (!revertValue) {
+      return { ...inv, history: filteredHistory };
+    }
+    const latestRemaining = filteredHistory[0];
+    const fallbackVal =
+      latestRemaining && latestRemaining.valueAfter !== undefined
+        ? Number(latestRemaining.valueAfter) || 0
+        : Number(inv.netPrincipal) || 0;
+    return {
+      ...inv,
+      currentValue: Math.max(0, Math.round(fallbackVal)),
+      history: filteredHistory,
+    };
+  });
+
+  return touchState({
+    ...state,
+    investments: nextInvestments,
+  });
+}
+
 export function upsertWallet(state, walletInput) {
   const isCredit = walletInput.type === 'credit';
   const existing = state.wallets.find((w) => w.id === walletInput.id);

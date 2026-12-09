@@ -1,7 +1,7 @@
 import { formatUsdt } from '../core/cryptoMarket.js';
 import { formatVND } from '../core/quickParser.js';
 import AssetAllocationDonut from './AssetAllocationDonut.jsx';
-import { IconChart, IconCrypto } from './Icons.jsx';
+import { IconBot, IconChart, IconCrypto } from './Icons.jsx';
 import TradingChart from './TradingChart.jsx';
 
 const KIND_BADGE = {
@@ -29,6 +29,7 @@ export default function DashboardView({
   onPayInstallment,
   onNavigate,
   onOpenCardSettle,
+  onAskAiInspect,
 }) {
   const walletMap = new Map((state.wallets || []).map((w) => [w.id, w.name]));
   const catMap = new Map((state.categories || []).map((c) => [c.id, c.name]));
@@ -101,6 +102,14 @@ export default function DashboardView({
               onClick={() => onNavigate?.('crypto')}
             >
               <IconCrypto size={14} /> Danh mục Crypto (5 CEX)
+            </button>
+            <button
+              type="button"
+              id="hero-open-ai-btn"
+              className="btn btn-sm hero-action-btn"
+              onClick={() => onNavigate?.('assistant')}
+            >
+              <IconBot size={14} /> Trợ lý AI &amp; Quét ảnh
             </button>
             <button
               type="button"
@@ -207,6 +216,7 @@ export default function DashboardView({
           marketCtx={marketCtx}
           scopeId={chartScope}
           onScopeChange={onChartScopeChange}
+          onAskAiInspect={onAskAiInspect}
         />
       </div>
 

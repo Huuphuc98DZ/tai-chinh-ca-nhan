@@ -165,3 +165,36 @@ export function IconCrypto({ size = 18 }) {
     </svg>
   );
 }
+
+export function IconBot({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="square" strokeLinejoin="miter">
+      <rect x="3" y="7" width="18" height="12" />
+      <path d="M12 3v4" />
+      <rect x="10.5" y="2" width="3" height="2" fill="currentColor" />
+      <rect x="7.5" y="11" width="2.2" height="2.2" fill="currentColor" />
+      <rect x="14.3" y="11" width="2.2" height="2.2" fill="currentColor" />
+      <path d="M8.5 16h7" />
+      <path d="M1 12h2M21 12h2" />
+    </svg>
+  );
+}
+
+export function IconCamera({ size = 17 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="square" strokeLinejoin="miter">
+      <path d="M3 7h4l2-2.5h6L17 7h4v12H3V7Z" />
+      <rect x="9.5" y="10.5" width="5" height="5" />
+    </svg>
+  );
+}
+
+export function IconSend({ size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="square" strokeLinejoin="miter">
+      <polygon points="3 4 21 12 3 20 6.5 12 3 4" />
+      <path d="M6.5 12H14" />
+    </svg>
+  );
+}
+

@@ -26,6 +26,12 @@ export function createInitialState() {
         flexible: 30,
         savings: 20,
       },
+      aiConfig: {
+        enabled: false,
+        provider: 'gemini',
+        apiKey: '',
+        model: 'gemini-2.5-flash',
+      },
     },
     wallets: [
       {

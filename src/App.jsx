@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AiAssistantPanel from './components/AiAssistantPanel.jsx';
 import CashflowView from './components/CashflowView.jsx';
 import CryptoPortfolioView from './components/CryptoPortfolioView.jsx';
 import DashboardView from './components/DashboardView.jsx';
 import {
+  IconBot,
   IconChart,
   IconChevronLeft,
   IconChevronRight,
@@ -27,6 +29,7 @@ import SettingsSyncModal from './components/SettingsSyncModal.jsx';
 import TradingChart from './components/TradingChart.jsx';
 import WalletsCardsView from './components/WalletsCardsView.jsx';
 import WealthProjectsView from './components/WealthProjectsView.jsx';
+import { runLocalAssistant } from './core/assistantEngine.js';
 import {
   autoPullCloudVault,
   autoPushCloudVault,
@@ -90,12 +93,33 @@ import {
 } from './core/storageAndSync.js';
 import { applyCustomThemeToDOM } from './core/themeEngine.js';
 
-const APP_VERSION = '4.0.0';
+const APP_VERSION = '5.0.0';
+
+function createWelcomeChatMessages() {
+  return [
+    {
+      id: 'msg_welcome',
+      role: 'assistant',
+      engine: 'local',
+      text: 'Xin chào! Tôi là **Trợ lý AI Sổ Tài Chính**. Bạn có thể:\n• **Gửi ảnh chụp chuyển khoản ngân hàng / MoMo / hóa đơn** (hoặc dán `Ctrl+V`) để tôi tự phân loại Thu/Chi và cập nhật đúng ví.\n• **Gửi ảnh hoặc gõ lệnh Mua/Bán Crypto** (vd: *"Mua 0.05 BTC giá 48000 trên Bitget"*).\n• **Truy tìm & xóa nguyên nhân biến động quá khứ** (vd: *"Tìm cây -25tr và xóa lý do sinh ra -25tr"*).',
+      actions: [],
+      quickReplies: [
+        'Tìm cây -25tr và xóa nguyên nhân',
+        'Biến động lớn nhất trên biểu đồ',
+        'Tổng tài sản & Crypto hiện tại',
+      ],
+    },
+  ];
+}
 
 const VIEW_META = {
   dashboard: {
     title: 'Tổng Quan Tài Chính & Cơ Cấu Tài Sản',
     subtitle: 'Vòng tròn phân bổ tài sản, dòng tiền vào - ra và biểu đồ TradingView tổng thể',
+  },
+  assistant: {
+    title: 'Trợ Lý AI Chatbot — Đọc Ảnh, Văn Bản & Lệnh',
+    subtitle: 'Tự phân loại ảnh chuyển khoản ngân hàng / Crypto vào ví • Truy tìm & xóa lệnh quá khứ tức thì',
   },
   crypto: {
     title: 'Danh Mục Crypto — Giá Thực 5 Sàn CEX',
@@ -152,6 +176,7 @@ export default function App() {
   const [selectedCryptoCoin, setSelectedCryptoCoin] = useState('');
 
   const [activeView, setActiveView] = useState('dashboard');
+  const [chatMessages, setChatMessages] = useState(() => createWelcomeChatMessages());
   const [cycleRefDate, setCycleRefDate] = useState(() => getTodayISO());
   const [chartScope, setChartScope] = useState('all_networth');
   const [inspectChartScope, setInspectChartScope] = useState(null);
@@ -193,6 +218,7 @@ export default function App() {
     setIsEphemeral(false);
     setSessionPassphrase('');
     setFinanceState(null);
+    setChatMessages(createWelcomeChatMessages());
     setShowQuickModal(false);
     setShowOpeningModal(false);
     setSettingsModalTab(null);
@@ -797,6 +823,41 @@ export default function App() {
     });
   }, [financeState, cycleRefDate, liveCryptoPrices, liveUsdtVndInfo.avgRate]);
 
+  function handleRestoreSnapshot(snapshotState) {
+    if (!snapshotState) return;
+    commitState((prev) => ({
+      ...snapshotState,
+      revision: Math.max(Number(prev?.revision) || 1, Number(snapshotState.revision) || 1) + 1,
+      updatedAt: new Date().toISOString(),
+    }));
+  }
+
+  function handleAskAiInspect(promptText) {
+    if (!financeState || !overview) return;
+    const query = String(promptText || 'Tìm biến động lớn nhất trên biểu đồ').trim();
+    const res = runLocalAssistant({
+      text: query,
+      state: financeState,
+      overview,
+      marketCtx,
+    });
+    const ts = Date.now().toString(36);
+    setChatMessages((prev) => [
+      ...prev,
+      { id: `msg_u_${ts}`, role: 'user', text: query },
+      {
+        id: `msg_a_${ts}`,
+        role: 'assistant',
+        engine: res.engine || 'local',
+        text: res.reply,
+        actions: (res.actions || []).map((a) => ({ ...a, status: 'pending' })),
+        quickReplies: res.quickReplies || [],
+      },
+    ]);
+    setInspectChartScope(null);
+    setActiveView('assistant');
+  }
+
   if (checkingVault) {
     return null;
   }
@@ -849,6 +910,14 @@ export default function App() {
               onClick={() => setActiveView('dashboard')}
             >
               <IconOverview /> Tổng quan &amp; Tài sản
+            </button>
+            <button
+              type="button"
+              id="nav-assistant"
+              className={`nav-item ${activeView === 'assistant' ? 'active' : ''}`}
+              onClick={() => setActiveView('assistant')}
+            >
+              <IconBot /> Trợ lý AI &amp; Ảnh
             </button>
             <button
               type="button"
@@ -989,6 +1058,16 @@ export default function App() {
 
             <button
               type="button"
+              id="topbar-assistant-btn"
+              className={`icon-btn ${activeView === 'assistant' ? 'icon-btn-active' : ''}`}
+              title="Mở Trợ lý AI Chatbot (Đọc ảnh, văn bản & lệnh)"
+              onClick={() => setActiveView('assistant')}
+            >
+              <IconBot size={17} />
+            </button>
+
+            <button
+              type="button"
               id="toggle-privacy-mask"
               className="icon-btn"
               title={masked ? 'Hiện số tiền' : 'Ẩn số tiền (***)'}
@@ -1082,8 +1161,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Global 3-Second Quick Input Bar (shown outside Crypto tab so Crypto has full CEX workspace) */}
-        {activeView !== 'crypto' && (
+        {/* Global 3-Second Quick Input Bar (hidden on Crypto & AI Chatbot workspaces) */}
+        {activeView !== 'crypto' && activeView !== 'assistant' && (
           <QuickBar
             state={financeState}
             onQuickRecord={(txInput) =>
@@ -1131,6 +1210,28 @@ export default function App() {
             }
             onNavigate={(view) => setActiveView(view)}
             onOpenCardSettle={() => setActiveView('wallets')}
+            onAskAiInspect={handleAskAiInspect}
+          />
+        )}
+
+        {activeView === 'assistant' && (
+          <AiAssistantPanel
+            state={financeState}
+            overview={overview}
+            marketCtx={marketCtx}
+            messages={chatMessages}
+            setMessages={setChatMessages}
+            onCommitState={commitState}
+            onRestoreSnapshot={handleRestoreSnapshot}
+            onUpdateAiConfig={(nextAiCfg) =>
+              commitState((s) => ({
+                ...s,
+                revision: (Number(s.revision) || 1) + 1,
+                updatedAt: new Date().toISOString(),
+                settings: { ...s.settings, aiConfig: nextAiCfg },
+              }))
+            }
+            onNavigate={(view) => setActiveView(view)}
           />
         )}
 
@@ -1176,6 +1277,7 @@ export default function App() {
               marketCtx={marketCtx}
               scopeId={chartScope}
               onScopeChange={setChartScope}
+              onAskAiInspect={handleAskAiInspect}
             />
             <section className="panel">
               <div className="panel-header">
@@ -1328,16 +1430,30 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Floating Quick-Add Square FAB (keeps all 5 bottom tabs ergonomic including Crypto!) */}
-      <button
-        type="button"
-        id="mobile-fab-add"
-        className="mobile-fab-float"
-        aria-label="Ghi giao dịch nhanh"
-        onClick={() => setShowQuickModal(true)}
-      >
-        <IconPlus size={22} />
-      </button>
+      {/* Mobile Floating Square AI Chatbot FAB & Quick-Add FAB (hidden inside AI chat so composer is unobstructed) */}
+      {activeView !== 'assistant' && (
+        <>
+          <button
+            type="button"
+            id="mobile-fab-ai"
+            className="mobile-fab-ai"
+            aria-label="Mở Trợ lý AI Chatbot"
+            title="Trợ lý AI Chatbot (Ảnh & Lệnh)"
+            onClick={() => setActiveView('assistant')}
+          >
+            <IconBot size={20} />
+          </button>
+          <button
+            type="button"
+            id="mobile-fab-add"
+            className="mobile-fab-float"
+            aria-label="Ghi giao dịch nhanh"
+            onClick={() => setShowQuickModal(true)}
+          >
+            <IconPlus size={22} />
+          </button>
+        </>
+      )}
 
       {/* Mobile 5-Tab Bottom Navigation Bar with dedicated Crypto Tab */}
       <nav className="mobile-bottom-nav" aria-label="Điều hướng di động">
@@ -1421,6 +1537,7 @@ export default function App() {
               marketCtx={marketCtx}
               scopeId={inspectChartScope}
               onScopeChange={setInspectChartScope}
+              onAskAiInspect={handleAskAiInspect}
               onClose={() => setInspectChartScope(null)}
             />
           </div>

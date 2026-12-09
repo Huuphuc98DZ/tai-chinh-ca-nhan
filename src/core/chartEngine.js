@@ -509,3 +509,192 @@ export function buildTradingSeries(
     candles: visible,
   };
 }
+
+/**
+ * Forensic Chart Inspector: lists every traceable record that creates candles/deltas
+ * across Transactions, Direct Wallet Adjustments, Investment Valuations, and Crypto Trades,
+ * plus daily net-delta rollups so the AI Assistant can diagnose and delete any anomaly (e.g. "-25tr").
+ */
+export function inspectChartEvents(state, scopeId = 'all_networth', marketCtx = {}) {
+  const today = getTodayISO();
+  const liveCryptoPrices = marketCtx.liveCryptoPrices || {};
+  const liveUsdtVndRate = marketCtx.liveUsdtVndRate || 0;
+  const walletMap = new Map((state?.wallets || []).map((w) => [w.id, w]));
+  const categoryMap = new Map((state?.categories || []).map((c) => [c.id, c]));
+  const invMap = new Map((state?.investments || []).map((i) => [i.id, i]));
+
+  const cp = ensureCryptoPortfolio(state);
+  const cryptoMetrics = computeCryptoPortfolioMetrics(cp, liveCryptoPrices, liveUsdtVndRate);
+  const effectiveUsdtVnd = cryptoMetrics.usdtVndRate || liveUsdtVndRate || 26100;
+
+  const events = [];
+
+  // 1. All Ledger Transactions (even transfers/investments whose networth delta is 0, flagged clearly!)
+  const kindLabels = {
+    expense: 'Chi tiêu',
+    income: 'Thu nhập',
+    transfer: 'Chuyển khoản nội bộ',
+    card_payment: 'Thanh toán thẻ tín dụng',
+    investment_in: 'Nạp đầu tư / tiết kiệm',
+    investment_out: 'Rút đầu tư / tiết kiệm',
+    debt_out: 'Cho vay / Trả nợ',
+    debt_in: 'Thu hồi nợ / Đi vay',
+  };
+
+  for (const tx of state?.transactions || []) {
+    const scopeDelta = getTransactionDeltaForScope(tx, state, scopeId);
+    const amt = Math.round(Number(tx.amount) || 0);
+    const signedTxAmount =
+      tx.kind === 'income' || tx.kind === 'investment_out' || tx.kind === 'debt_in'
+        ? amt
+        : -amt;
+    const srcWallet = walletMap.get(tx.walletId);
+    const dstWallet = walletMap.get(tx.toWalletId);
+    const cat = categoryMap.get(tx.categoryId);
+    const linkedInv = invMap.get(tx.linkedEntityId);
+    const walletLabel = dstWallet
+      ? `${srcWallet?.name || 'Ví'} → ${dstWallet.name}`
+      : srcWallet?.name || 'Ví không xác định';
+
+    events.push({
+      eventType: 'transaction',
+      id: tx.id,
+      date: tx.date || today,
+      createdAt: tx.createdAt || `${tx.date || today}T12:00:00Z`,
+      deltaVnd: scopeDelta,
+      signedAmountVnd: signedTxAmount,
+      absAmountVnd: amt,
+      kind: tx.kind,
+      walletId: tx.walletId,
+      walletName: srcWallet?.name || '',
+      categoryId: tx.categoryId,
+      categoryName: cat?.name || '',
+      title: tx.note || cat?.name || kindLabels[tx.kind] || 'Giao dịch',
+      subtitle: `${kindLabels[tx.kind] || tx.kind} • ${walletLabel}${cat ? ` • ${cat.name}` : ''}${linkedInv ? ` • ${linkedInv.name}` : ''}`,
+      affectsChart: scopeDelta !== 0,
+      raw: tx,
+    });
+  }
+
+  // 2. Direct Wallet Balance Adjustments (often hidden root causes of sudden red/green candles!)
+  for (const w of state?.wallets || []) {
+    for (const h of w.history || []) {
+      const rawDelta = Math.round(Number(h.delta) || 0);
+      if (rawDelta === 0) continue;
+      const effectiveDelta = w.type === 'credit' ? -rawDelta : rawDelta;
+      const affects =
+        !h.opening &&
+        (scopeId === 'all_networth' ||
+          scopeId === `wallet:${w.id}` ||
+          (scopeId === 'all_liquid' && w.type !== 'credit'));
+      events.push({
+        eventType: 'wallet_history',
+        id: h.id,
+        parentId: w.id,
+        date: h.date || today,
+        createdAt: h.createdAt || `${h.date || today}T12:00:00Z`,
+        deltaVnd: affects ? effectiveDelta : 0,
+        signedAmountVnd: effectiveDelta,
+        absAmountVnd: Math.abs(effectiveDelta),
+        opening: Boolean(h.opening),
+        walletId: w.id,
+        walletName: w.name,
+        title: `${h.opening ? 'Số dư đầu kỳ' : 'Điều chỉnh số dư trực tiếp'}: ${w.name}`,
+        subtitle: `${h.note || 'Chỉnh tay số dư ví'} • Sau chỉnh: ${Math.round(Number(h.balanceAfter) || 0).toLocaleString('vi-VN')} ₫`,
+        affectsChart: affects,
+        raw: { ...h, walletId: w.id, walletName: w.name, walletType: w.type },
+      });
+    }
+  }
+
+  // 3. Investment Valuation PnL Jumps
+  for (const inv of state?.investments || []) {
+    if (cryptoMetrics.hasHoldings && inv.id === 'inv_crypto') continue;
+    const ascHistory = [...(inv.history || [])].reverse();
+    let runningEst = 0;
+    for (const h of ascHistory) {
+      if (h.type === 'deposit') {
+        runningEst += Number(h.amount) || 0;
+      } else if (h.type === 'withdraw') {
+        runningEst = Math.max(0, runningEst - (Number(h.amount) || 0));
+      } else if (h.type === 'init' || h.type === 'opening' || h.opening) {
+        runningEst = Number(h.valueAfter) || 0;
+      } else if (h.type === 'valuation') {
+        const valAfter = Number(h.valueAfter) || 0;
+        const jump = Math.round(valAfter - runningEst);
+        runningEst = valAfter;
+        if (jump !== 0) {
+          const affects =
+            scopeId === 'all_networth' ||
+            scopeId === 'all_investments' ||
+            scopeId === `inv:${inv.id}`;
+          events.push({
+            eventType: 'investment_valuation',
+            id: h.id,
+            parentId: inv.id,
+            date: h.date || today,
+            createdAt: h.createdAt || `${h.date || today}T15:00:00Z`,
+            deltaVnd: affects ? jump : 0,
+            signedAmountVnd: jump,
+            absAmountVnd: Math.abs(jump),
+            title: `Cập nhật định giá: ${inv.name}`,
+            subtitle: `${h.note || 'Cập nhật giá trị thực tế'} • Sau cập nhật: ${Math.round(valAfter).toLocaleString('vi-VN')} ₫`,
+            affectsChart: affects,
+            raw: { ...h, investmentId: inv.id, investmentName: inv.name },
+          });
+        }
+      }
+    }
+  }
+
+  // 4. Crypto Trades (Buy/Sell orders valued in VND & USDT)
+  for (const t of cp.trades || []) {
+    const qty = Number(t.quantity) || 0;
+    const price = Number(t.priceUsdt) || 0;
+    const totalUsdt = Number(t.totalUsdt) > 0 ? Number(t.totalUsdt) : qty * price;
+    const valueVnd = Math.round(totalUsdt * effectiveUsdtVnd);
+    const signedVnd = t.side === 'sell' ? -valueVnd : valueVnd;
+    events.push({
+      eventType: 'crypto_trade',
+      id: t.id,
+      parentId: t.symbol,
+      date: t.date || today,
+      createdAt: t.createdAt || `${t.date || today}T${t.time || '12:00'}:00Z`,
+      deltaVnd: t.deductUsdt ? 0 : signedVnd,
+      signedAmountVnd: signedVnd,
+      absAmountVnd: valueVnd,
+      symbol: t.symbol,
+      side: t.side,
+      totalUsdt,
+      title: `Lệnh ${t.side === 'buy' ? 'MUA' : 'BÁN'} ${qty} ${t.symbol} @ ${price} USDT`,
+      subtitle: `Sàn ${t.exchange || 'CEX'} • ≈ ${totalUsdt.toFixed(2)} USDT${t.note ? ` • ${t.note}` : ''}`,
+      affectsChart: true,
+      raw: t,
+    });
+  }
+
+  // Sort newest first
+  events.sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+
+  // Group chart-affecting deltas by date so we can detect multi-record daily candles (e.g. -15tr + -10tr = -25tr candle!)
+  const dayMap = new Map();
+  for (const ev of events) {
+    if (!ev.affectsChart || ev.deltaVnd === 0) continue;
+    if (!dayMap.has(ev.date)) {
+      dayMap.set(ev.date, { date: ev.date, netDeltaVnd: 0, events: [] });
+    }
+    const bucket = dayMap.get(ev.date);
+    bucket.netDeltaVnd += ev.deltaVnd;
+    bucket.events.push(ev);
+  }
+
+  const dailyBreakdown = Array.from(dayMap.values()).sort((a, b) =>
+    b.date.localeCompare(a.date)
+  );
+
+  return { events, dailyBreakdown };
+}
+
