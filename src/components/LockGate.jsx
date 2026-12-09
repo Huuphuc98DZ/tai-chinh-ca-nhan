@@ -168,7 +168,7 @@ export default function LockGate({
             <div>
               <h1 style={{ fontSize: '1.12rem', fontWeight: 700 }}>Sổ Tài Chính Cá Nhân</h1>
               <p style={{ fontSize: '0.74rem', color: 'var(--text-tertiary)' }}>
-                Bản v3.0 • AES-256-GCM • Đồng bộ tự động đa thiết bị
+                Bản v4.0 • AES-256-GCM • Crypto 5-CEX • Đồng bộ tự động
               </p>
             </div>
           </div>

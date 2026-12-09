@@ -1,3 +1,8 @@
+import {
+  buildCryptoPortfolioHistory,
+  computeCryptoPortfolioMetrics,
+  ensureCryptoPortfolio,
+} from './cryptoEngine.js';
 import { getTodayISO } from './financeEngine.js';
 
 function pad2(n) {
@@ -45,6 +50,7 @@ function formatBucketLabel(bucketKey, timeframe) {
  * - Total Investments & Savings
  * - Individual Wallets / Banks / Credit Cards
  * - Individual Investment Channels (Crypto, MoMo Flexible, etc.)
+ * - Individual Crypto Coins (USDT, BTC, ETH, SOL...)
  */
 export function getTrackableScopes(state) {
   const scopes = [
@@ -52,6 +58,16 @@ export function getTrackableScopes(state) {
     { id: 'all_liquid', group: 'Tổng thể', label: 'Tổng Tiền Ngân Hàng & Ví Thanh Khoản' },
     { id: 'all_investments', group: 'Tổng thể', label: 'Tổng Danh Mục Đầu Tư & Tiết Kiệm' },
   ];
+
+  const cp = ensureCryptoPortfolio(state);
+  const hasCrypto = cp.trades.length > 0 || cp.coins.some((c) => (Number(c.openingQty) || 0) > 0);
+  if (hasCrypto) {
+    scopes.push({
+      id: 'crypto:all',
+      group: 'Tổng thể',
+      label: 'Tổng Danh Mục Crypto (Giá 5 sàn CEX)',
+    });
+  }
 
   for (const w of state?.wallets || []) {
     scopes.push({
@@ -62,6 +78,7 @@ export function getTrackableScopes(state) {
   }
 
   for (const inv of state?.investments || []) {
+    if (hasCrypto && inv.id === 'inv_crypto') continue;
     scopes.push({
       id: `inv:${inv.id}`,
       group: 'Kênh Đầu tư & Tích lũy riêng',
@@ -69,13 +86,38 @@ export function getTrackableScopes(state) {
     });
   }
 
+  if (hasCrypto) {
+    for (const c of cp.coins) {
+      scopes.push({
+        id: `coin:${c.symbol}`,
+        group: 'Từng Coin Crypto (VND)',
+        label: `${c.symbol} — ${c.name}`,
+      });
+    }
+  }
+
   return scopes;
 }
 
-function getCurrentScopeBalance(state, scopeId) {
+function getCurrentScopeBalance(state, scopeId, marketCtx = {}) {
   const wallets = state?.wallets || [];
   const investments = state?.investments || [];
   const debts = state?.debts || [];
+  const cryptoMetrics = computeCryptoPortfolioMetrics(
+    state?.cryptoPortfolio,
+    marketCtx.liveCryptoPrices || {},
+    marketCtx.liveUsdtVndRate || 0
+  );
+
+  if (scopeId === 'crypto:all') {
+    return cryptoMetrics.totalValueVnd;
+  }
+
+  if (scopeId.startsWith('coin:')) {
+    const sym = scopeId.slice(5);
+    const coin = cryptoMetrics.coins.find((c) => c.symbol === sym);
+    return Number(coin?.valueVnd) || 0;
+  }
 
   if (scopeId.startsWith('wallet:')) {
     const wid = scopeId.slice(7);
@@ -86,6 +128,9 @@ function getCurrentScopeBalance(state, scopeId) {
 
   if (scopeId.startsWith('inv:')) {
     const iid = scopeId.slice(4);
+    if (iid === 'inv_crypto' && cryptoMetrics.hasHoldings) {
+      return cryptoMetrics.totalValueVnd;
+    }
     const inv = investments.find((x) => x.id === iid);
     return Number(inv?.currentValue) || 0;
   }
@@ -95,7 +140,12 @@ function getCurrentScopeBalance(state, scopeId) {
     .reduce((s, w) => s + (Number(w.balance) || 0), 0);
   if (scopeId === 'all_liquid') return liquid;
 
-  const invTotal = investments.reduce((s, i) => s + (Number(i.currentValue) || 0), 0);
+  const countedInv = cryptoMetrics.hasHoldings
+    ? investments.filter((i) => i.id !== 'inv_crypto')
+    : investments;
+  const invTotal =
+    countedInv.reduce((s, i) => s + (Number(i.currentValue) || 0), 0) +
+    (cryptoMetrics.hasHoldings ? cryptoMetrics.totalValueVnd : 0);
   if (scopeId === 'all_investments') return invTotal;
 
   // all_networth
@@ -191,6 +241,10 @@ function getTransactionDeltaForScope(tx, state, scopeId) {
     return 0;
   }
 
+  if (scopeId === 'crypto:all' || scopeId.startsWith('coin:')) {
+    return 0;
+  }
+
   // all_networth: transfers, card_payment, investment_in/out, and debt_in/out conserve net worth;
   // real income (+amt), real expense (-amt), plus valuation PnL changes move Net Worth!
   if (tx.kind === 'income') return amt;
@@ -201,9 +255,61 @@ function getTransactionDeltaForScope(tx, state, scopeId) {
 /**
  * Reconstructs chronological events and builds TradingView-style OHLC Candles + MA(5) series.
  */
-export function buildTradingSeries(state, scopeId = 'all_networth', timeframe = '1D') {
+export function buildTradingSeries(
+  state,
+  scopeId = 'all_networth',
+  timeframe = '1D',
+  marketCtx = {}
+) {
   const today = getTodayISO();
-  const currentBalance = getCurrentScopeBalance(state, scopeId);
+  const liveCryptoPrices = marketCtx.liveCryptoPrices || {};
+  const liveUsdtVndRate = marketCtx.liveUsdtVndRate || 0;
+  const dailyKlinesBySymbol = marketCtx.dailyKlinesBySymbol || {};
+
+  const cp = ensureCryptoPortfolio(state);
+  const cryptoMetrics = computeCryptoPortfolioMetrics(cp, liveCryptoPrices, liveUsdtVndRate);
+
+  // Direct high-precision Crypto Portfolio or Single-Coin VND history
+  if (
+    cryptoMetrics.hasHoldings &&
+    (scopeId === 'crypto:all' || scopeId === 'inv:inv_crypto' || scopeId.startsWith('coin:'))
+  ) {
+    const targetPortfolio = scopeId.startsWith('coin:')
+      ? {
+          ...cp,
+          coins: cp.coins.filter((c) => c.symbol === scopeId.slice(5)),
+          trades: cp.trades.filter((t) => t.symbol === scopeId.slice(5)),
+        }
+      : cp;
+
+    const hist = buildCryptoPortfolioHistory(
+      targetPortfolio,
+      dailyKlinesBySymbol,
+      liveCryptoPrices,
+      'VND',
+      liveUsdtVndRate,
+      timeframe
+    );
+    return {
+      scopeId,
+      timeframe,
+      currentBalance: Math.round(hist.currentValue),
+      periodDelta: Math.round(hist.periodDelta),
+      periodDeltaPct: hist.periodDeltaPct,
+      candles: hist.candles.map((c) => ({
+        ...c,
+        open: Math.round(c.open),
+        high: Math.round(c.high),
+        low: Math.round(c.low),
+        close: Math.round(c.close),
+        change: Math.round(c.change),
+        ma5: Math.round(c.ma5),
+        eventCount: c.tradeCount || 0,
+      })),
+    };
+  }
+
+  const currentBalance = getCurrentScopeBalance(state, scopeId, marketCtx);
 
   // Collect all delta events { date, seq, delta, note }
   const events = [];
@@ -246,6 +352,7 @@ export function buildTradingSeries(state, scopeId = 'all_networth', timeframe = 
 
   // 3. Investment valuation PnL jump events (skip init/opening entries so pre-existing savings act as baseline)
   for (const inv of state?.investments || []) {
+    if (cryptoMetrics.hasHoldings && inv.id === 'inv_crypto') continue;
     const appliesToScope =
       scopeId === `inv:${inv.id}` ||
       scopeId === 'all_investments' ||
@@ -273,6 +380,34 @@ export function buildTradingSeries(state, scopeId = 'all_networth', timeframe = 
             delta: jump,
           });
         }
+      }
+    }
+  }
+
+  // 4. Live CEX Crypto Portfolio daily historical deltas (reacts immediately to past buy/sell edits & deletions!)
+  if (
+    cryptoMetrics.hasHoldings &&
+    (scopeId === 'all_networth' || scopeId === 'all_investments')
+  ) {
+    const cryptoHist = buildCryptoPortfolioHistory(
+      cp,
+      dailyKlinesBySymbol,
+      liveCryptoPrices,
+      'VND',
+      liveUsdtVndRate,
+      '1D'
+    );
+    let prevClose = cryptoHist.candles[0]?.open ?? 0;
+    for (const bar of cryptoHist.candles) {
+      const delta = Math.round(bar.close - prevClose);
+      prevClose = bar.close;
+      if (delta !== 0) {
+        events.push({
+          date: bar.dateISO || today,
+          createdAt: `${bar.dateISO || today}T16:00:00Z`,
+          seq: seqCounter++,
+          delta,
+        });
       }
     }
   }

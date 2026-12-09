@@ -49,6 +49,7 @@ export default function WealthProjectsView({
   onCreateDebt,
   onSettleDebt,
   onInspectChart,
+  onOpenCryptoTab,
 }) {
   const [tab, setTab] = useState('investments'); // 'investments' | 'projects' | 'debts'
   const liquidWallets = (state.wallets || []).filter((w) => w.type !== 'credit');
@@ -361,6 +362,33 @@ export default function WealthProjectsView({
                   </div>
                   <Sparkline history={inv.history} />
                 </div>
+
+                {inv.id === 'inv_crypto' && onOpenCryptoTab && (
+                  <div
+                    className="notice-box accent"
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      flexWrap: 'wrap',
+                      marginBottom: '0.8rem',
+                    }}
+                  >
+                    <span style={{ fontSize: '0.78rem' }}>
+                      {overview.cryptoMetrics?.hasHoldings
+                        ? 'Danh mục Crypto đang tự động cập nhật giá trực tiếp 5 sàn CEX ở Tab Crypto riêng.'
+                        : 'Muốn quản lý từng Coin (BTC, ETH, SOL, USDT...), biểu đồ nến CEX & quét ảnh chụp lệnh sàn?'}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={onOpenCryptoTab}
+                    >
+                      Mở Tab Crypto (5 CEX) →
+                    </button>
+                  </div>
+                )}
 
                 <div
                   style={{

@@ -18,6 +18,7 @@ export default function TradingChart({
   initialScope = 'all_networth',
   onScopeChange,
   showScopePills = true,
+  marketCtx,
   onClose,
 }) {
   const [internalScope, setInternalScope] = useState(initialScope);
@@ -49,8 +50,8 @@ export default function TradingChart({
   }, [scopes]);
 
   const series = useMemo(
-    () => buildTradingSeries(state, activeScope, timeframe),
-    [state, activeScope, timeframe]
+    () => buildTradingSeries(state, activeScope, timeframe, marketCtx),
+    [state, activeScope, timeframe, marketCtx]
   );
 
   const candles = series.candles;

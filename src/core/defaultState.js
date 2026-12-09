@@ -1,3 +1,5 @@
+import { createDefaultCryptoPortfolio } from './cryptoEngine.js';
+
 export function createInitialState() {
   const now = new Date().toISOString();
   return {
@@ -204,5 +206,6 @@ export function createInitialState() {
     sideProjects: [],
     debts: [],
     transactions: [],
+    cryptoPortfolio: createDefaultCryptoPortfolio(),
   };
 }

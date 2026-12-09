@@ -155,3 +155,13 @@ export function IconTrash({ size = 15 }) {
     </svg>
   );
 }
+
+export function IconCrypto({ size = 18 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="square" strokeLinejoin="miter">
+      <polygon points="12 2 21 12 12 22 3 12" />
+      <path d="M9.5 9h4a1.5 1.5 0 0 1 0 3h-4v3h4.5a1.5 1.5 0 0 0 0-3" />
+      <path d="M11 7v10" />
+    </svg>
+  );
+}

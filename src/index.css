@@ -1203,6 +1203,20 @@ button {
   max-width: 690px;
 }
 
+.modal-sticky-actions {
+  position: sticky;
+  bottom: -1.25rem;
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem 0 0.2rem;
+  margin-top: 0.2rem;
+  background: var(--bg-elevated);
+  border-top: 1px solid var(--border-subtle);
+  z-index: 4;
+}
+
 .numpad-presets {
   display: flex;
   gap: 0.38rem;
@@ -1246,8 +1260,313 @@ button {
 }
 
 /* Mobile Bottom Nav & Floating Action Button */
-.mobile-bottom-nav {
+.mobile-bottom-nav,
+.mobile-fab-float {
   display: none;
+}
+
+/* Net Worth Donut Allocation Ring & Color-Coded Legend */
+.allocation-panel {
+  border-top: 3px solid var(--accent-primary);
+}
+
+.donut-layout {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 1.4rem;
+  align-items: center;
+}
+
+.donut-ring-box {
+  position: relative;
+  width: 224px;
+  height: 224px;
+  margin: 0 auto;
+}
+
+.donut-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.donut-center-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2.3rem;
+  pointer-events: none;
+}
+
+.donut-center-dot {
+  width: 9px;
+  height: 9px;
+  display: inline-block;
+  margin-bottom: 4px;
+}
+
+.donut-center-title {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.donut-center-val {
+  font-size: 1.04rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-top: 2px;
+}
+
+.donut-center-pct {
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.donut-legend-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.donut-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.5rem 0.65rem;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-none);
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.donut-legend-row:hover,
+.donut-legend-row.active {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.legend-swatch-sq {
+  width: 13px;
+  height: 26px;
+  flex-shrink: 0;
+}
+
+.legend-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.legend-name {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.legend-sub {
+  font-size: 0.73rem;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.legend-nums {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.legend-pct-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+  margin-top: 3px;
+}
+
+.donut-liability-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  padding-top: 0.5rem;
+  margin-top: 0.25rem;
+  border-top: 1px dashed var(--border-strong);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+/* Bitget / Binance Style Crypto Portfolio Terminal */
+.cex-currency-switch {
+  display: inline-flex;
+  border: 1px solid rgba(255, 250, 245, 0.35);
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.cex-currency-switch button {
+  border: none;
+  background: transparent;
+  color: var(--text-hero-muted);
+  padding: 0.18rem 0.58rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.cex-currency-switch button.active {
+  background: #ffffff;
+  color: #1c1410;
+}
+
+.primary-hero-btn {
+  background: var(--accent-primary);
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #ffffff;
+}
+
+.cex-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 1.1rem;
+  align-items: start;
+}
+
+.cex-coin-row {
+  padding: 0.72rem 0.6rem;
+  border-bottom: 1px solid var(--border-subtle);
+  border-left: 3px solid transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.cex-coin-row:last-child {
+  border-bottom: none;
+}
+
+.cex-coin-row.selected {
+  background: var(--accent-primary-soft);
+  border-left: 3px solid var(--accent-primary);
+}
+
+.cex-coin-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+  cursor: pointer;
+}
+
+.coin-ticker-badge {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+}
+
+.cex-coin-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  margin-top: 0.55rem;
+}
+
+.cex-sources-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+  padding: 0.42rem 0.55rem;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.72rem;
+}
+
+.cex-source-pill {
+  padding: 0.12rem 0.4rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.cex-pair-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.cex-position-pill {
+  padding: 0.45rem 0.7rem;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-strong);
+  font-size: 0.78rem;
+  text-align: right;
+}
+
+.cex-chart-box {
+  width: 100%;
+}
+
+/* Exchange Order Screenshot Upload & OCR Preview */
+.screenshot-scan-box {
+  padding: 0.8rem;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-muted);
+}
+
+.screenshot-preview-strip {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.screenshot-thumb-img {
+  width: 112px;
+  max-height: 140px;
+  object-fit: cover;
+  border: 1px solid var(--border-strong);
+  background: #000;
+}
+
+.ocr-raw-pre {
+  margin: 0.35rem 0 0;
+  padding: 0.45rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.7rem;
+  white-space: pre-wrap;
+  max-height: 96px;
+  overflow-y: auto;
 }
 
 .empty-state {
@@ -1267,6 +1586,12 @@ button {
 }
 
 /* Responsive Design for Tablet & Mobile */
+@media (max-width: 1080px) {
+  .cex-split-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 960px) {
   .app-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -1277,7 +1602,7 @@ button {
   }
 
   .main-workspace {
-    padding: 0.9rem 0.9rem calc(5.4rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.9rem 0.9rem calc(5.8rem + env(safe-area-inset-bottom, 0px));
   }
 
   .hero-panel {
@@ -1290,6 +1615,10 @@ button {
     padding-top: 0.85rem;
     border-left: none;
     border-top: 1px solid rgba(255, 250, 245, 0.18);
+  }
+
+  .donut-layout {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .grid-3,
@@ -1308,7 +1637,7 @@ button {
     align-items: center;
     background: var(--bg-elevated);
     border-top: 2px solid var(--border-strong);
-    padding: 0.32rem 0.3rem calc(0.32rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.32rem 0.25rem calc(0.32rem + env(safe-area-inset-bottom, 0px));
     box-shadow: 0 -4px 16px rgba(20, 14, 10, 0.1);
   }
 
@@ -1319,8 +1648,8 @@ button {
     flex-direction: column;
     align-items: center;
     gap: 0.16rem;
-    padding: 0.32rem 0.18rem;
-    font-size: 0.68rem;
+    padding: 0.32rem 0.15rem;
+    font-size: 0.67rem;
     font-weight: 600;
     color: var(--text-tertiary);
   }
@@ -1329,17 +1658,20 @@ button {
     color: var(--accent-primary);
   }
 
-  .mobile-fab-btn {
+  .mobile-fab-float {
+    position: fixed;
+    right: 14px;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    z-index: 46;
     width: 46px;
     height: 46px;
-    margin: -14px auto 0;
     border-radius: var(--radius-xs);
     border: 2px solid var(--bg-elevated);
     background: var(--accent-primary);
     color: #fffdfb;
     display: grid;
     place-items: center;
-    box-shadow: 0 6px 14px rgba(0, 0, 0, 0.25);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28);
   }
 }
 
@@ -1379,5 +1711,10 @@ button {
   .tv-ohlc-bar {
     gap: 0.45rem;
     font-size: 0.71rem;
+  }
+
+  .cex-position-pill {
+    width: 100%;
+    text-align: left;
   }
 }

@@ -1,3 +1,5 @@
+import { computeCryptoPortfolioMetrics } from './cryptoEngine.js';
+
 function makeId(prefix = 'id') {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
@@ -902,7 +904,11 @@ export function settleDebtRecord(state, { debtId, amount, walletId, date, note }
   });
 }
 
-export function computeFinancialOverview(state, referenceDateISO) {
+export function computeFinancialOverview(
+  state,
+  referenceDateISO,
+  { liveCryptoPrices = {}, liveUsdtVndRate = 0 } = {}
+) {
   const cycleStartDay = state?.settings?.cycleStartDay || 1;
   const windowObj = getCycleWindow(referenceDateISO || getTodayISO(), cycleStartDay);
 
@@ -913,6 +919,12 @@ export function computeFinancialOverview(state, referenceDateISO) {
   const creditCardDebt = creditCards.reduce((sum, w) => sum + (Number(w.currentDebt) || 0), 0);
   const totalCreditLimit = creditCards.reduce((sum, w) => sum + (Number(w.creditLimit) || 0), 0);
 
+  const cryptoMetrics = computeCryptoPortfolioMetrics(
+    state.cryptoPortfolio,
+    liveCryptoPrices,
+    liveUsdtVndRate
+  );
+
   const investmentsSummary = (state.investments || []).map((inv) => {
     const netPrincipal = Number(inv.netPrincipal) || 0;
     const currentValue = Number(inv.currentValue) || 0;
@@ -921,8 +933,17 @@ export function computeFinancialOverview(state, referenceDateISO) {
     return { ...inv, netPrincipal, currentValue, pnl, roiPercent };
   });
 
-  const investmentNetPrincipal = investmentsSummary.reduce((s, i) => s + i.netPrincipal, 0);
-  const investmentTotalValue = investmentsSummary.reduce((s, i) => s + i.currentValue, 0);
+  // When live CEX Crypto Portfolio has holdings, use it as single source of truth for Crypto (no double-count with inv_crypto)
+  const countedInvestments = cryptoMetrics.hasHoldings
+    ? investmentsSummary.filter((i) => i.id !== 'inv_crypto')
+    : investmentsSummary;
+
+  const investmentNetPrincipal =
+    countedInvestments.reduce((s, i) => s + i.netPrincipal, 0) +
+    (cryptoMetrics.hasHoldings ? cryptoMetrics.totalCostVnd : 0);
+  const investmentTotalValue =
+    countedInvestments.reduce((s, i) => s + i.currentValue, 0) +
+    (cryptoMetrics.hasHoldings ? cryptoMetrics.totalValueVnd : 0);
   const investmentTotalPnL = investmentTotalValue - investmentNetPrincipal;
   const investmentRoiPercent =
     investmentNetPrincipal > 0
@@ -940,6 +961,82 @@ export function computeFinancialOverview(state, referenceDateISO) {
   const totalAssets = liquidCash + investmentTotalValue + receivableRemaining;
   const totalLiabilities = creditCardDebt + payableRemaining;
   const netWorth = totalAssets - totalLiabilities;
+
+  // Build detailed color-coded Asset Allocation slices for the Net Worth Donut Ring
+  const rawSlices = [];
+  const walletFallbackPalette = ['#C84628', '#D77A1D', '#C75769', '#8B6B4F', '#7C5840'];
+  liquidWallets.forEach((w, idx) => {
+    const val = Math.max(0, Number(w.balance) || 0);
+    if (val <= 0) return;
+    const typeLabel =
+      w.type === 'cash'
+        ? 'VND Tiền mặt'
+        : w.type === 'ewallet'
+        ? 'Ví điện tử VND'
+        : 'Ngân hàng VND';
+    rawSlices.push({
+      id: `wallet:${w.id}`,
+      label: w.type === 'cash' ? 'VND Tiền mặt' : w.name,
+      sublabel: typeLabel,
+      group: 'fiat',
+      color: w.color || walletFallbackPalette[idx % walletFallbackPalette.length],
+      valueVnd: val,
+      targetView: 'wallets',
+    });
+  });
+
+  const invPalette = ['#268E6C', '#1D7A8A', '#8D5B4C', '#B88214'];
+  countedInvestments.forEach((inv, idx) => {
+    const val = Math.max(0, Number(inv.currentValue) || 0);
+    if (val <= 0) return;
+    rawSlices.push({
+      id: `inv:${inv.id}`,
+      label: inv.name,
+      sublabel: inv.channelType === 'crypto' ? 'Danh mục Crypto' : 'Tiết kiệm / Tích lũy VND',
+      group: inv.channelType === 'crypto' ? 'crypto' : 'savings',
+      color: inv.channelType === 'crypto' ? '#F7931A' : invPalette[idx % invPalette.length],
+      valueVnd: val,
+      targetView: inv.channelType === 'crypto' ? 'crypto' : 'wealth',
+    });
+  });
+
+  if (cryptoMetrics.hasHoldings) {
+    for (const coin of cryptoMetrics.coins) {
+      if (coin.valueVnd <= 0) continue;
+      rawSlices.push({
+        id: `coin:${coin.symbol}`,
+        symbol: coin.symbol,
+        label: coin.symbol === 'USDT' ? 'USDT (Crypto)' : `${coin.symbol} (${coin.name})`,
+        sublabel: `${coin.quantity.toLocaleString('en-US', { maximumFractionDigits: 6 })} ${coin.symbol} ≈ ${coin.valueUsdt.toLocaleString('en-US', { maximumFractionDigits: 2 })} USDT`,
+        group: 'crypto',
+        color: coin.color || '#F7931A',
+        valueVnd: coin.valueVnd,
+        valueUsdt: coin.valueUsdt,
+        quantity: coin.quantity,
+        targetView: 'crypto',
+      });
+    }
+  }
+
+  if (receivableRemaining > 0) {
+    rawSlices.push({
+      id: 'receivables',
+      label: 'Phải thu công nợ',
+      sublabel: 'Khoản cho vay / chờ thu',
+      group: 'receivable',
+      color: '#5B7FA6',
+      valueVnd: receivableRemaining,
+      targetView: 'wealth',
+    });
+  }
+
+  const sliceTotal = rawSlices.reduce((s, x) => s + x.valueVnd, 0);
+  const assetAllocation = rawSlices
+    .sort((a, b) => b.valueVnd - a.valueVnd)
+    .map((item) => ({
+      ...item,
+      percent: sliceTotal > 0 ? Number(((item.valueVnd / sliceTotal) * 100).toFixed(1)) : 0,
+    }));
 
   // Filter transactions in active cycle window
   const cycleTransactions = (state.transactions || []).filter((tx) =>
@@ -1043,6 +1140,8 @@ export function computeFinancialOverview(state, referenceDateISO) {
     liquidCash,
     creditCardDebt,
     totalCreditLimit,
+    cryptoMetrics,
+    assetAllocation,
     investmentsSummary,
     investmentNetPrincipal,
     investmentTotalValue,

@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { deriveCloudAddresses, normalizeVaultId } from '../autoCloudSync.js';
 import { buildTradingSeries, getTrackableScopes } from '../chartEngine.js';
 import {
+  addCryptoCoin,
+  buildCryptoPortfolioHistory,
+  computeCryptoPortfolioMetrics,
+  deleteCryptoTrade,
+  parseExchangeOrderText,
+  removeCryptoCoin,
+  setCryptoCoinOpening,
+  upsertCryptoTrade,
+} from '../cryptoEngine.js';
+import {
   createPairingToken,
   decryptPayload,
   encryptPayload,
@@ -455,4 +465,172 @@ describe('autoCloudSync Deterministic Addressing & Validation', () => {
     );
   });
 });
+
+describe('cryptoEngine 5-CEX Portfolio, Past Trade History & Donut Allocation', () => {
+  it('tracks coin CRUD, holdings, cost basis, realized/unrealized PnL, and VND/USDT conversion', () => {
+    let s = createInitialState();
+    s = addCryptoCoin(s, { symbol: 'BNB', openingQty: 2, openingAvgCostUsdt: 600 });
+    expect(s.cryptoPortfolio.coins.some((c) => c.symbol === 'BNB')).toBe(true);
+
+    s = removeCryptoCoin(s, 'BNB');
+    expect(s.cryptoPortfolio.coins.some((c) => c.symbol === 'BNB')).toBe(false);
+
+    s = setCryptoCoinOpening(s, { symbol: 'USDT', openingQty: 1000, openingAvgCostUsdt: 1 });
+    s = upsertCryptoTrade(s, {
+      symbol: 'BTC',
+      side: 'buy',
+      quantity: 0.1,
+      priceUsdt: 40000,
+      feeUsdt: 0,
+      exchange: 'Bitget',
+      date: '2026-12-02',
+      time: '10:00',
+    });
+    s = upsertCryptoTrade(s, {
+      symbol: 'BTC',
+      side: 'sell',
+      quantity: 0.04,
+      priceUsdt: 50000,
+      feeUsdt: 0,
+      exchange: 'Binance',
+      date: '2026-12-05',
+      time: '15:30',
+    });
+
+    const livePrices = {
+      BTC: { avgPriceUsdt: 48000, avgChange24h: 2.5, sources: [{ exchange: 'Binance', price: 48000 }] },
+    };
+    const m = computeCryptoPortfolioMetrics(s.cryptoPortfolio, livePrices, 26000);
+    const btc = m.coins.find((c) => c.symbol === 'BTC');
+    expect(btc.quantity).toBeCloseTo(0.06, 6);
+    expect(btc.avgCostUsdt).toBeCloseTo(40000, 2);
+    expect(btc.realizedPnlUsdt).toBeCloseTo(400, 2); // 0.04 * (50k - 40k)
+    expect(btc.unrealizedPnlUsdt).toBeCloseTo(480, 2); // 0.06 * (48k - 40k)
+    expect(m.totalValueUsdt).toBeCloseTo(1000 + 0.06 * 48000, 2); // 3880 USDT
+    expect(m.totalValueVnd).toBe(Math.round(3880 * 26000));
+  });
+
+  it('recalculates historical portfolio & Net Worth charts immediately when editing or deleting a past trade', () => {
+    let s = createInitialState();
+    s = upsertCryptoTrade(s, {
+      symbol: 'BTC',
+      side: 'buy',
+      quantity: 0.1,
+      priceUsdt: 45000,
+      date: '2026-12-03',
+      time: '09:00',
+      exchange: 'Bitget',
+    });
+    const tradeId = s.cryptoPortfolio.trades[0].id;
+    const livePrices = { BTC: { avgPriceUsdt: 48000, avgChange24h: 1.2 } };
+
+    const hist1 = buildCryptoPortfolioHistory(s.cryptoPortfolio, {}, livePrices, 'USDT', 26000, '1D');
+    const bar1 = hist1.candles.find((c) => c.dateISO === '2026-12-03');
+    expect(bar1.close).toBeCloseTo(4500, 1); // 0.1 BTC * 45,000
+
+    // Edit past trade quantity from 0.1 -> 0.25 BTC
+    s = upsertCryptoTrade(s, {
+      id: tradeId,
+      symbol: 'BTC',
+      side: 'buy',
+      quantity: 0.25,
+      priceUsdt: 45000,
+      date: '2026-12-03',
+      time: '09:00',
+      exchange: 'Bitget',
+    });
+    const hist2 = buildCryptoPortfolioHistory(s.cryptoPortfolio, {}, livePrices, 'USDT', 26000, '1D');
+    const bar2 = hist2.candles.find((c) => c.dateISO === '2026-12-03');
+    expect(bar2.close).toBeCloseTo(11250, 1); // 0.25 BTC * 45,000
+
+    // Overall Net Worth chart reflects the edited historical trade too
+    const nwSeries = buildTradingSeries(s, 'all_networth', '1D', {
+      liveCryptoPrices: livePrices,
+      liveUsdtVndRate: 26000,
+    });
+    expect(nwSeries.currentBalance).toBe(Math.round(0.25 * 48000 * 26000));
+
+    // Delete past trade -> chart immediately resets to 0
+    s = deleteCryptoTrade(s, tradeId);
+    const hist3 = buildCryptoPortfolioHistory(s.cryptoPortfolio, {}, livePrices, 'USDT', 26000, '1D');
+    expect(hist3.currentValue).toBe(0);
+  });
+
+  it('builds color-coded Net Worth Donut assetAllocation across VND bank, cash, MoMo, USDT, and BTC without double-counting', () => {
+    let s = createInitialState();
+    s = setOpeningBalances(s, {
+      wallets: [
+        { id: 'w_bank_main', balance: 20000000 },
+        { id: 'w_cash', balance: 5000000 },
+      ],
+      investments: [{ id: 'inv_momo_flex', principal: 30000000, currentValue: 30000000 }],
+      date: '2026-12-01',
+    });
+    s = setCryptoCoinOpening(s, { symbol: 'USDT', openingQty: 1000, openingAvgCostUsdt: 1 });
+    s = setCryptoCoinOpening(s, { symbol: 'BTC', openingQty: 0.05, openingAvgCostUsdt: 45000 });
+
+    const ov = computeFinancialOverview(s, '2026-12-08', {
+      liveCryptoPrices: { BTC: { avgPriceUsdt: 50000, avgChange24h: 1.5 } },
+      liveUsdtVndRate: 26000,
+    });
+
+    // Crypto value = (1000 + 2500) * 26000 = 91,000,000 VND
+    expect(ov.cryptoMetrics.totalValueVnd).toBe(91000000);
+    expect(ov.netWorth).toBe(20000000 + 5000000 + 30000000 + 91000000);
+    expect(ov.cycleIncome).toBe(0);
+
+    const ids = ov.assetAllocation.map((a) => a.id);
+    expect(ids).toContain('wallet:w_bank_main');
+    expect(ids).toContain('wallet:w_cash');
+    expect(ids).toContain('inv:inv_momo_flex');
+    expect(ids).toContain('coin:USDT');
+    expect(ids).toContain('coin:BTC');
+    expect(ids).not.toContain('inv:inv_crypto'); // Never double-counted!
+
+    const pctSum = ov.assetAllocation.reduce((sum, a) => sum + a.percent, 0);
+    expect(pctSum).toBeGreaterThan(99.5);
+    expect(pctSum).toBeLessThanOrEqual(100.5);
+  });
+
+  it('parses Bitget English and Binance Vietnamese order screenshot text cleanly', () => {
+    const bitgetSample = `
+      Bitget Spot Order Details
+      BTC/USDT
+      Limit Buy
+      Avg. Price 47,250.50 USDT
+      Filled 0.05 BTC
+      Total 2,362.525 USDT
+      Fee 2.36 USDT
+      2026-12-05 14:22:10
+    `;
+    const p1 = parseExchangeOrderText(bitgetSample);
+    expect(p1.exchange).toBe('Bitget');
+    expect(p1.symbol).toBe('BTC');
+    expect(p1.side).toBe('buy');
+    expect(p1.priceUsdt).toBeCloseTo(47250.5, 2);
+    expect(p1.quantity).toBeCloseTo(0.05, 4);
+    expect(p1.feeUsdt).toBeCloseTo(2.36, 2);
+    expect(p1.date).toBe('2026-12-05');
+    expect(p1.time).toBe('14:22');
+
+    const binanceVnSample = `
+      Binance Lịch sử khớp lệnh
+      ETH/USDT
+      Bán giới hạn
+      Giá khớp 2,450.00
+      Đã khớp 1.5 ETH
+      Thành tiền 3,675.00 USDT
+      06/12/2026 09:15
+    `;
+    const p2 = parseExchangeOrderText(binanceVnSample);
+    expect(p2.exchange).toBe('Binance');
+    expect(p2.symbol).toBe('ETH');
+    expect(p2.side).toBe('sell');
+    expect(p2.priceUsdt).toBeCloseTo(2450, 2);
+    expect(p2.quantity).toBeCloseTo(1.5, 4);
+    expect(p2.date).toBe('2026-12-06');
+    expect(p2.time).toBe('09:15');
+  });
+});
+
 

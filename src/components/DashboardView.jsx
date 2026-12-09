@@ -1,5 +1,7 @@
+import { formatUsdt } from '../core/cryptoMarket.js';
 import { formatVND } from '../core/quickParser.js';
-import { IconChart } from './Icons.jsx';
+import AssetAllocationDonut from './AssetAllocationDonut.jsx';
+import { IconChart, IconCrypto } from './Icons.jsx';
 import TradingChart from './TradingChart.jsx';
 
 const KIND_BADGE = {
@@ -17,8 +19,10 @@ export default function DashboardView({
   state,
   overview,
   masked,
+  marketCtx,
   chartScope,
   onChartScopeChange,
+  onSelectAllocationSlice,
   onOpenOpeningModal,
   onDismissOpeningBanner,
   onPayBill,
@@ -80,7 +84,7 @@ export default function DashboardView({
             {formatVND(overview.netWorth, { masked })}
           </div>
           <p style={{ fontSize: '0.8rem', color: 'var(--text-hero-muted)', marginTop: '0.42rem' }}>
-            Bằng tổng Thanh khoản + Đầu tư/Tiết kiệm + Phải thu trừ toàn bộ Dư nợ thẻ &amp; Khoản vay
+            Bằng tổng Thanh khoản + Tiết kiệm + Crypto (5 sàn CEX) + Phải thu trừ Dư nợ thẻ &amp; Vay
           </p>
           <div style={{ display: 'flex', gap: '0.45rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
             <button
@@ -89,7 +93,14 @@ export default function DashboardView({
               className="btn btn-sm hero-action-btn"
               onClick={onOpenOpeningModal}
             >
-              + Khai báo số dư có sẵn (Đầu kỳ)
+              + Khai báo số dư có sẵn
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm hero-action-btn"
+              onClick={() => onNavigate?.('crypto')}
+            >
+              <IconCrypto size={14} /> Danh mục Crypto (5 CEX)
             </button>
             <button
               type="button"
@@ -109,9 +120,14 @@ export default function DashboardView({
             </div>
           </div>
           <div>
-            <div className="hero-stat-label">Đầu tư &amp; Tiết kiệm (MoMo / Crypto)</div>
+            <div className="hero-stat-label">Đầu tư &amp; Tiết kiệm (+Crypto CEX)</div>
             <div className="hero-stat-val money-num">
               {formatVND(overview.investmentTotalValue, { masked })}
+              {overview.cryptoMetrics?.hasHoldings && !masked && (
+                <span style={{ fontSize: '0.72rem', opacity: 0.85, display: 'block' }}>
+                  Crypto: {formatUsdt(overview.cryptoMetrics.totalValueUsdt)} USDT
+                </span>
+              )}
             </div>
           </div>
           <div>
@@ -133,6 +149,17 @@ export default function DashboardView({
           </div>
         </div>
       </section>
+
+      {/* Net Worth Donut Ring Allocation Panel (VND Bank/Cash, Savings, USDT, BTC, ETH...) */}
+      <div style={{ marginBottom: '1.2rem' }}>
+        <AssetAllocationDonut
+          overview={overview}
+          masked={masked}
+          onSelectSlice={onSelectAllocationSlice}
+          onOpenOpeningModal={onOpenOpeningModal}
+          onNavigate={onNavigate}
+        />
+      </div>
 
       {/* Active Cycle Cashflow Summary */}
       <section className="grid-3" aria-label="Dòng tiền trong kỳ">
@@ -177,6 +204,7 @@ export default function DashboardView({
         <TradingChart
           state={state}
           masked={masked}
+          marketCtx={marketCtx}
           scopeId={chartScope}
           onScopeChange={onChartScopeChange}
         />

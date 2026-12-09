@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CashflowView from './components/CashflowView.jsx';
+import CryptoPortfolioView from './components/CryptoPortfolioView.jsx';
 import DashboardView from './components/DashboardView.jsx';
 import {
   IconChart,
   IconChevronLeft,
   IconChevronRight,
+  IconCrypto,
   IconEye,
   IconLedger,
   IconLock,
@@ -31,6 +33,21 @@ import {
   getOrCreateDeviceId,
   subscribeLiveCloudSync,
 } from './core/autoCloudSync.js';
+import {
+  addCryptoCoin,
+  applyLivePricesToCryptoCache,
+  deleteCryptoTrade,
+  ensureCryptoPortfolio,
+  removeCryptoCoin,
+  setCryptoCoinOpening,
+  setCryptoDisplayOptions,
+  upsertCryptoTrade,
+} from './core/cryptoEngine.js';
+import {
+  fetchCoinLiveKlines,
+  fetchPortfolio5CexPrices,
+  fetchUsdtVndRate,
+} from './core/cryptoMarket.js';
 import { decryptPayload, parsePairingToken } from './core/cryptoVault.js';
 import { createInitialState } from './core/defaultState.js';
 import {
@@ -73,12 +90,16 @@ import {
 } from './core/storageAndSync.js';
 import { applyCustomThemeToDOM } from './core/themeEngine.js';
 
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '4.0.0';
 
 const VIEW_META = {
   dashboard: {
-    title: 'Tổng Quan Tài Chính & Biểu Đồ Tài Sản',
-    subtitle: 'Kiểm soát dòng tiền vào - ra, biểu đồ TradingView tổng thể và cấu trúc tài sản thực',
+    title: 'Tổng Quan Tài Chính & Cơ Cấu Tài Sản',
+    subtitle: 'Vòng tròn phân bổ tài sản, dòng tiền vào - ra và biểu đồ TradingView tổng thể',
+  },
+  crypto: {
+    title: 'Danh Mục Crypto — Giá Thực 5 Sàn CEX',
+    subtitle: 'Trực quan như Bitget / Binance • Giá TB 5 sàn (USDT & VND) • Quét ảnh chụp lệnh sàn',
   },
   charts: {
     title: 'Trung Tâm Biểu Đồ TradingView',
@@ -93,8 +114,8 @@ const VIEW_META = {
     subtitle: 'Quản lý số dư thanh khoản, biểu đồ từng tài khoản, chuyển tiền nội bộ và sao kê thẻ',
   },
   wealth: {
-    title: 'Đầu Tư / Tiết Kiệm, Dự Án Ngoài & Công Nợ',
-    subtitle: 'Ví linh hoạt MoMo, Crypto, khai báo số dư có sẵn, tiến độ dự án ngoài và công nợ',
+    title: 'Tiết Kiệm, Dự Án Ngoài & Công Nợ',
+    subtitle: 'Ví linh hoạt MoMo, khai báo số dư có sẵn, tiến độ dự án làm thêm và sổ công nợ',
   },
 };
 
@@ -122,13 +143,21 @@ export default function App() {
   const [syncStatusText, setSyncStatusText] = useState('');
   const [pwaUpdateReady, setPwaUpdateReady] = useState(false);
 
+  // Live 5-CEX Crypto Market Data (kept live in memory, cached quietly without triggering cloud push loops)
+  const [liveCryptoPrices, setLiveCryptoPrices] = useState({});
+  const [liveUsdtVndInfo, setLiveUsdtVndInfo] = useState({ avgRate: 26100, sources: [] });
+  const [dailyKlinesBySymbol, setDailyKlinesBySymbol] = useState({});
+  const [refreshingPrices, setRefreshingPrices] = useState(false);
+  const [lastPriceUpdatedAt, setLastPriceUpdatedAt] = useState('');
+  const [selectedCryptoCoin, setSelectedCryptoCoin] = useState('');
+
   const [activeView, setActiveView] = useState('dashboard');
   const [cycleRefDate, setCycleRefDate] = useState(() => getTodayISO());
   const [chartScope, setChartScope] = useState('all_networth');
   const [inspectChartScope, setInspectChartScope] = useState(null);
   const [showQuickModal, setShowQuickModal] = useState(false);
   const [showOpeningModal, setShowOpeningModal] = useState(false);
-  const [settingsModalTab, setSettingsModalTab] = useState(null); // null | 'sync' | 'theme' | 'cycle' | 'security'
+  const [settingsModalTab, setSettingsModalTab] = useState(null);
 
   const lastActivityRef = useRef(0);
   const financeStateRef = useRef(null);
@@ -139,14 +168,12 @@ export default function App() {
     financeStateRef.current = financeState;
   }, [financeState]);
 
-  // Listen for Service Worker update ready event
   useEffect(() => {
     const onSwUpdate = () => setPwaUpdateReady(true);
     window.addEventListener('tdt:sw-update-available', onSwUpdate);
     return () => window.removeEventListener('tdt:sw-update-available', onSwUpdate);
   }, []);
 
-  // Apply custom RGB theme + surface mode to DOM & cache locally
   useEffect(() => {
     applyCustomThemeToDOM(customTheme);
     if (!isEphemeral) {
@@ -174,7 +201,7 @@ export default function App() {
     lastCloudRevRef.current = 0;
   }, []);
 
-  // In Office PC / Ephemeral mode, auto-hide balances when leaving browser tab
+  // Ephemeral / Office PC mode: auto-mask on tab switch
   useEffect(() => {
     if (!isUnlocked || !isEphemeral) return undefined;
     const onVisibility = () => {
@@ -230,32 +257,113 @@ export default function App() {
     [sessionPassphrase, isEphemeral]
   );
 
+  // Tracked Crypto Coin Symbols string for clean reactive market fetching
+  const trackedCryptoSymbolsKey = useMemo(() => {
+    if (!financeState) return '';
+    const cp = ensureCryptoPortfolio(financeState);
+    return cp.coins
+      .map((c) => c.symbol)
+      .sort()
+      .join(',');
+  }, [financeState]);
+
+  const refreshLiveCryptoMarket = useCallback(
+    async ({ includeDailyKlines = false } = {}) => {
+      const current = financeStateRef.current;
+      if (!current) return;
+      const cp = ensureCryptoPortfolio(current);
+      const symbols = cp.coins.map((c) => c.symbol);
+      if (symbols.length === 0) return;
+
+      setRefreshingPrices(true);
+      try {
+        const [pricesMap, rateInfo] = await Promise.all([
+          fetchPortfolio5CexPrices(symbols),
+          fetchUsdtVndRate(),
+        ]);
+
+        if (Object.keys(pricesMap).length > 0) {
+          setLiveCryptoPrices((prev) => ({ ...prev, ...pricesMap }));
+        }
+        if (rateInfo?.avgRate > 10000) {
+          setLiveUsdtVndInfo(rateInfo);
+        }
+        setLastPriceUpdatedAt(formatClockNow());
+
+        // Quietly cache lastPriceUsdt & lastUsdtVndRate into state WITHOUT bumping cloud revision
+        setFinanceState((prev) => {
+          if (!prev) return prev;
+          const nextCp = applyLivePricesToCryptoCache(
+            prev.cryptoPortfolio,
+            pricesMap,
+            rateInfo?.avgRate || 0
+          );
+          return { ...prev, cryptoPortfolio: nextCp };
+        });
+
+        // Fetch 60-day daily klines for non-USDT coins so historical portfolio & Net Worth charts use real CEX history
+        if (includeDailyKlines) {
+          const nonStable = symbols.filter((s) => s !== 'USDT').slice(0, 12);
+          const entries = await Promise.all(
+            nonStable.map(async (sym) => [sym, await fetchCoinLiveKlines(sym, '1d', 60)])
+          );
+          const nextKlines = {};
+          for (const [sym, bars] of entries) {
+            if (bars?.length) nextKlines[sym] = bars;
+          }
+          if (Object.keys(nextKlines).length > 0) {
+            setDailyKlinesBySymbol((prev) => ({ ...prev, ...nextKlines }));
+          }
+        }
+      } finally {
+        setRefreshingPrices(false);
+      }
+    },
+    []
+  );
+
+  // Auto-fetch live 5-CEX prices on unlock, whenever tracked coin list changes, and periodically while active
+  useEffect(() => {
+    if (!isUnlocked || !trackedCryptoSymbolsKey) return undefined;
+    refreshLiveCryptoMarket({ includeDailyKlines: true });
+
+    const intervalMs = activeView === 'crypto' ? 15000 : 60000;
+    const timer = setInterval(() => {
+      if (!document.hidden) {
+        refreshLiveCryptoMarket({ includeDailyKlines: false });
+      }
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [isUnlocked, trackedCryptoSymbolsKey, activeView, refreshLiveCryptoMarket]);
+
   const applyRemoteState = useCallback(
     (remoteState, anchorId = '') => {
       if (!remoteState || !Array.isArray(remoteState.wallets)) return;
-      const current = financeStateRef.current;
-      const currentRev = Number(current?.revision) || 0;
       const incomingRev = Number(remoteState.revision) || 1;
-      if (incomingRev <= currentRev) return;
 
-      const merged =
-        anchorId && remoteState.settings?.cloudAnchorId !== anchorId
-          ? {
-              ...remoteState,
-              settings: { ...remoteState.settings, cloudAnchorId: anchorId },
-            }
-          : remoteState;
+      setFinanceState((prev) => {
+        const currentRev = Number(prev?.revision) || 0;
+        if (incomingRev <= currentRev) return prev;
 
-      lastCloudRevRef.current = incomingRev;
-      setFinanceState(merged);
-      if (merged.settings?.customTheme) {
-        setCustomTheme(merged.settings.customTheme);
-      }
-      if (sessionPassphrase && !isEphemeral) {
-        saveEncryptedState(merged, sessionPassphrase);
-      }
-      setSyncIndicator('ok');
-      setSyncStatusText(`Đã nhận bản mới #${incomingRev} lúc ${formatClockNow()}`);
+        const merged =
+          anchorId && remoteState.settings?.cloudAnchorId !== anchorId
+            ? {
+                ...remoteState,
+                settings: { ...remoteState.settings, cloudAnchorId: anchorId },
+              }
+            : remoteState;
+
+        lastCloudRevRef.current = incomingRev;
+        if (merged.settings?.customTheme) {
+          setCustomTheme(merged.settings.customTheme);
+        }
+        if (sessionPassphrase && !isEphemeral) {
+          saveEncryptedState(merged, sessionPassphrase);
+        }
+        setSyncIndicator('ok');
+        setSyncStatusText(`Đã nhận bản mới #${incomingRev} lúc ${formatClockNow()}`);
+        return merged;
+      });
     },
     [sessionPassphrase, isEphemeral]
   );
@@ -287,16 +395,19 @@ export default function App() {
           deviceIdRef.current
         );
         if (res.ok) {
-          lastCloudRevRef.current = latest.revision || 1;
-          if (res.anchorId && latest.settings?.cloudAnchorId !== res.anchorId) {
-            const patched = {
-              ...latest,
-              settings: { ...latest.settings, cloudAnchorId: res.anchorId },
-            };
-            setFinanceState(patched);
-            if (!isEphemeral) {
-              saveEncryptedState(patched, sessionPassphrase);
-            }
+          lastCloudRevRef.current = Math.max(lastCloudRevRef.current, latest.revision || 1);
+          if (res.anchorId) {
+            setFinanceState((prev) => {
+              if (!prev || prev.settings?.cloudAnchorId === res.anchorId) return prev;
+              const patched = {
+                ...prev,
+                settings: { ...prev.settings, cloudAnchorId: res.anchorId },
+              };
+              if (!isEphemeral) {
+                saveEncryptedState(patched, sessionPassphrase);
+              }
+              return patched;
+            });
           }
           setSyncIndicator('ok');
           setSyncStatusText(`Đã tự động đồng bộ #${latest.revision} lúc ${formatClockNow()}`);
@@ -344,7 +455,7 @@ export default function App() {
           }
         }
       } catch {
-        // Silent background check retry on next cycle
+        // Retry silently on next cycle
       }
     };
 
@@ -638,7 +749,7 @@ export default function App() {
       try {
         await handleTriggerAutoSyncNow();
       } catch {
-        // Error already shown via syncIndicator
+        // Error shown via syncIndicator
       }
       return;
     }
@@ -669,10 +780,22 @@ export default function App() {
     }
   }
 
+  const marketCtx = useMemo(
+    () => ({
+      liveCryptoPrices,
+      liveUsdtVndRate: liveUsdtVndInfo.avgRate,
+      dailyKlinesBySymbol,
+    }),
+    [liveCryptoPrices, liveUsdtVndInfo.avgRate, dailyKlinesBySymbol]
+  );
+
   const overview = useMemo(() => {
     if (!financeState) return null;
-    return computeFinancialOverview(financeState, cycleRefDate);
-  }, [financeState, cycleRefDate]);
+    return computeFinancialOverview(financeState, cycleRefDate, {
+      liveCryptoPrices,
+      liveUsdtVndRate: liveUsdtVndInfo.avgRate,
+    });
+  }, [financeState, cycleRefDate, liveCryptoPrices, liveUsdtVndInfo.avgRate]);
 
   if (checkingVault) {
     return null;
@@ -729,6 +852,14 @@ export default function App() {
             </button>
             <button
               type="button"
+              id="nav-crypto"
+              className={`nav-item ${activeView === 'crypto' ? 'active' : ''}`}
+              onClick={() => setActiveView('crypto')}
+            >
+              <IconCrypto /> Crypto (5 Sàn CEX)
+            </button>
+            <button
+              type="button"
               id="nav-charts"
               className={`nav-item ${activeView === 'charts' ? 'active' : ''}`}
               onClick={() => setActiveView('charts')}
@@ -757,7 +888,7 @@ export default function App() {
               className={`nav-item ${activeView === 'wealth' ? 'active' : ''}`}
               onClick={() => setActiveView('wealth')}
             >
-              <IconWealth /> Đầu tư, Dự án &amp; Nợ
+              <IconWealth /> Tiết kiệm, Dự án &amp; Nợ
             </button>
           </nav>
         </div>
@@ -951,14 +1082,16 @@ export default function App() {
           </div>
         )}
 
-        {/* Global 3-Second Quick Input Bar */}
-        <QuickBar
-          state={financeState}
-          onQuickRecord={(txInput) =>
-            commitState((s) => addTransaction(s, txInput))
-          }
-          onOpenDetailModal={() => setShowQuickModal(true)}
-        />
+        {/* Global 3-Second Quick Input Bar (shown outside Crypto tab so Crypto has full CEX workspace) */}
+        {activeView !== 'crypto' && (
+          <QuickBar
+            state={financeState}
+            onQuickRecord={(txInput) =>
+              commitState((s) => addTransaction(s, txInput))
+            }
+            onOpenDetailModal={() => setShowQuickModal(true)}
+          />
+        )}
 
         {/* Active View Content */}
         {activeView === 'dashboard' && (
@@ -966,8 +1099,17 @@ export default function App() {
             state={financeState}
             overview={overview}
             masked={masked}
+            marketCtx={marketCtx}
             chartScope={chartScope}
             onChartScopeChange={setChartScope}
+            onSelectAllocationSlice={(slice) => {
+              if (slice.symbol) {
+                setSelectedCryptoCoin(slice.symbol);
+                setActiveView('crypto');
+              } else if (slice.targetView) {
+                setActiveView(slice.targetView);
+              }
+            }}
             onOpenOpeningModal={() => setShowOpeningModal(true)}
             onDismissOpeningBanner={() =>
               commitState((s) => ({
@@ -992,11 +1134,46 @@ export default function App() {
           />
         )}
 
+        {activeView === 'crypto' && (
+          <CryptoPortfolioView
+            state={financeState}
+            cryptoMetrics={overview.cryptoMetrics}
+            liveCryptoPrices={liveCryptoPrices}
+            liveUsdtVndInfo={liveUsdtVndInfo}
+            dailyKlinesBySymbol={dailyKlinesBySymbol}
+            refreshingPrices={refreshingPrices}
+            lastPriceUpdatedAt={lastPriceUpdatedAt}
+            masked={masked}
+            selectedCoin={selectedCryptoCoin}
+            onSelectCoin={setSelectedCryptoCoin}
+            onRefreshMarketPrices={() => refreshLiveCryptoMarket({ includeDailyKlines: true })}
+            onSetDisplayOptions={(opts) =>
+              commitState((s) => setCryptoDisplayOptions(s, opts))
+            }
+            onAddCoin={(coinInput) =>
+              commitState((s) => addCryptoCoin(s, coinInput))
+            }
+            onRemoveCoin={(sym) =>
+              commitState((s) => removeCryptoCoin(s, sym, { removeTrades: true }))
+            }
+            onSetCoinOpening={(payload) =>
+              commitState((s) => setCryptoCoinOpening(s, payload))
+            }
+            onUpsertTrade={(tradeInput) =>
+              commitState((s) => upsertCryptoTrade(s, tradeInput))
+            }
+            onDeleteTrade={(tradeId) =>
+              commitState((s) => deleteCryptoTrade(s, tradeId))
+            }
+          />
+        )}
+
         {activeView === 'charts' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
             <TradingChart
               state={financeState}
               masked={masked}
+              marketCtx={marketCtx}
               scopeId={chartScope}
               onScopeChange={setChartScope}
             />
@@ -1005,7 +1182,7 @@ export default function App() {
                 <div>
                   <h2 className="panel-title">Theo Dõi Nhanh Từng Khoản Tài Sản &amp; Ví</h2>
                   <p className="panel-subtitle">
-                    Bấm vào bất kỳ tài khoản ngân hàng, ví điện tử, thẻ tín dụng hay danh mục đầu tư nào để soi biểu đồ riêng
+                    Bấm vào bất kỳ tài khoản ngân hàng, ví điện tử, thẻ tín dụng hay đồng Crypto nào để soi biểu đồ riêng
                   </p>
                 </div>
               </div>
@@ -1028,21 +1205,39 @@ export default function App() {
                   ))}
                 </div>
                 <div className="divide-list">
-                  {(financeState.investments || []).map((inv) => (
-                    <div className="list-row" key={inv.id}>
-                      <div className="row-main">
-                        <div className="row-title">{inv.name}</div>
-                        <div className="row-meta">Kênh Đầu tư &amp; Tiết kiệm</div>
+                  {overview.cryptoMetrics?.hasHoldings &&
+                    overview.cryptoMetrics.coins.map((c) => (
+                      <div className="list-row" key={c.symbol}>
+                        <div className="row-main">
+                          <div className="row-title">{c.symbol} — {c.name}</div>
+                          <div className="row-meta">Crypto (Giá 5 sàn CEX)</div>
+                        </div>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${chartScope === `coin:${c.symbol}` ? 'btn-primary' : 'btn-secondary'}`}
+                          onClick={() => setChartScope(`coin:${c.symbol}`)}
+                        >
+                          <IconChart size={14} /> Soi biểu đồ
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${chartScope === `inv:${inv.id}` ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => setChartScope(`inv:${inv.id}`)}
-                      >
-                        <IconChart size={14} /> Soi biểu đồ
-                      </button>
-                    </div>
-                  ))}
+                    ))}
+                  {(financeState.investments || [])
+                    .filter((inv) => !(overview.cryptoMetrics?.hasHoldings && inv.id === 'inv_crypto'))
+                    .map((inv) => (
+                      <div className="list-row" key={inv.id}>
+                        <div className="row-main">
+                          <div className="row-title">{inv.name}</div>
+                          <div className="row-meta">Kênh Đầu tư &amp; Tiết kiệm</div>
+                        </div>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${chartScope === `inv:${inv.id}` ? 'btn-primary' : 'btn-secondary'}`}
+                          onClick={() => setChartScope(`inv:${inv.id}`)}
+                        >
+                          <IconChart size={14} /> Soi biểu đồ
+                        </button>
+                      </div>
+                    ))}
                 </div>
               </div>
             </section>
@@ -1128,11 +1323,23 @@ export default function App() {
               commitState((s) => settleDebtRecord(s, payload))
             }
             onInspectChart={(scope) => setInspectChartScope(scope)}
+            onOpenCryptoTab={() => setActiveView('crypto')}
           />
         )}
       </main>
 
-      {/* Mobile Ergonomic Bottom Navigation Bar */}
+      {/* Mobile Floating Quick-Add Square FAB (keeps all 5 bottom tabs ergonomic including Crypto!) */}
+      <button
+        type="button"
+        id="mobile-fab-add"
+        className="mobile-fab-float"
+        aria-label="Ghi giao dịch nhanh"
+        onClick={() => setShowQuickModal(true)}
+      >
+        <IconPlus size={22} />
+      </button>
+
+      {/* Mobile 5-Tab Bottom Navigation Bar with dedicated Crypto Tab */}
       <nav className="mobile-bottom-nav" aria-label="Điều hướng di động">
         <button
           type="button"
@@ -1145,21 +1352,21 @@ export default function App() {
         </button>
         <button
           type="button"
+          id="mnav-crypto"
+          className={`mobile-tab ${activeView === 'crypto' ? 'active' : ''}`}
+          onClick={() => setActiveView('crypto')}
+        >
+          <IconCrypto size={19} />
+          <span>Crypto</span>
+        </button>
+        <button
+          type="button"
           id="mnav-cashflow"
           className={`mobile-tab ${activeView === 'cashflow' ? 'active' : ''}`}
           onClick={() => setActiveView('cashflow')}
         >
           <IconLedger size={19} />
           <span>Thu Chi</span>
-        </button>
-        <button
-          type="button"
-          id="mobile-fab-add"
-          className="mobile-fab-btn"
-          aria-label="Ghi giao dịch nhanh"
-          onClick={() => setShowQuickModal(true)}
-        >
-          <IconPlus size={22} />
         </button>
         <button
           type="button"
@@ -1211,6 +1418,7 @@ export default function App() {
             <TradingChart
               state={financeState}
               masked={masked}
+              marketCtx={marketCtx}
               scopeId={inspectChartScope}
               onScopeChange={setInspectChartScope}
               onClose={() => setInspectChartScope(null)}
